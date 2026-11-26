@@ -1,0 +1,3 @@
+# Step 48 - Winner adopted, low-memory profile measured (v1.1.0)
+
+**Result (as reported):** `x-tb12` (shipped as `fast-4b-32k`: IQ4_XS, f16 KV cache, 32K context, 12 batch threads) 47 and 49 s, first-request prompt speed 43.2 tokens/s; `x-tb12-kv8-ctx16` (`fast-4b-16k`: q8_0 KV cache, 16K context) 55 and 55 s, 32.8 tokens/s. The low-memory profile costs about 7 s (15%) on the real task for about 3.1 GiB less memory at load; it stays as the option for sessions where memory is short.

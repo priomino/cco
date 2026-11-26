@@ -1,22 +1,35 @@
-# claude.ps1 - one-command entry point: starts the engine if needed, then opens Claude Code on a project folder.
-# Usage:  powershell -ExecutionPolicy Bypass -File .\claude.ps1 [-Project "C:\path\to\project"] [-Mode bare|lean|full] [-Prompt "do something"] [-KeepEngine]
-#   no -Prompt : interactive Claude Code in this terminal
-#   -Prompt    : non-interactive (claude -p), prints the answer and exits
-#   -Mode      : bare (default, about 1,000 tokens, tools Bash/Read/Edit), lean (about 3,000 tokens, adds Write), full (about 17,000 tokens)
-#                the default can be set with CCO_CLAUDE_MODE in config\.env
-#   -KeepEngine: leave the engine running afterwards (keeps its prompt cache, holds about 7 GiB of memory)
-# The project folder defaults to the current directory. It is mounted read-write at /workspace in the container.
-param([string]$Project, [string]$Prompt, [string]$Mode, [switch]$KeepEngine, [switch]$StopEngineOnExit)
+# claude.ps1 (v4) - one-command entry point: starts the engine if needed, then opens Claude Code on a project folder.
+# Usage:  powershell -ExecutionPolicy Bypass -File .\claude.ps1 [-Project <folder>] [-Mode bare|lean|full] [-Prompt "<text>"] [-KeepEngine]
+#           [-AddDir <folder> ...] [-AddDirRO <folder> ...] [-EnvVar KEY=VALUE ...] [-NoProjectConfig] [-TrustProjectConfig] [-DryRun] [-- <any claude arguments>]
+#   no -Prompt : interactive Claude Code in this terminal;  -Prompt : non-interactive (claude -p), prints the answer and exits
+#   everything after "--" is passed to claude exactly as written (put Claude Code's own flags there)
+#   project settings: a file .cco.json in the project folder (see docs/08-claude-parameters.md)
+param(
+  [string]$Project, [string]$Prompt, [string]$Mode,
+  [switch]$KeepEngine, [switch]$StopEngineOnExit,
+  [string[]]$AddDir = @(), [string[]]$AddDirRO = @(), [string[]]$EnvVar = @(),
+  [switch]$NoProjectConfig, [switch]$TrustProjectConfig, [switch]$DryRun
+)
 $ErrorActionPreference = 'Continue'
 $here = if ($PSScriptRoot) { $PSScriptRoot } else { 'C:\projects\claude-code-offline\scripts\windows' }
 . (Join-Path $here 'common.ps1')
-$extra = @($args)
+$u8 = New-Object System.Text.UTF8Encoding($false)
+$extra = @(); $sawDD = $false
+foreach ($a in $args) { if (-not $sawDD -and "$a" -eq '--') { $sawDD = $true; continue }; $extra += "$a" }
+$AddDir = @($AddDir | ForEach-Object { $_ -split ';' } | Where-Object { $_ })
+$AddDirRO = @($AddDirRO | ForEach-Object { $_ -split ';' } | Where-Object { $_ })
+$EnvVar = @($EnvVar | ForEach-Object { $_ -split ';' } | Where-Object { $_ })
+
+function Resolve-Dir([string]$p) {
+  if (-not (Test-Path -LiteralPath $p -PathType Container)) { Write-Host "Folder not found: $p"; return $null }
+  $r = (Resolve-Path -LiteralPath $p).ProviderPath
+  if ($r.StartsWith('\\') -or $r.Length -le 3) { Write-Host "Folder not allowed (network path or whole drive): $r"; return $null }
+  return $r
+}
 
 if (-not $Project) { $Project = (Get-Location).Path }
-if (-not (Test-Path -LiteralPath $Project -PathType Container)) { "Project folder not found: $Project"; exit 3 }
-$Project = (Resolve-Path -LiteralPath $Project).ProviderPath
-if ($Project.StartsWith('\\')) { 'Network (UNC) paths are not supported; use a local drive path.'; exit 3 }
-if ($Project.Length -le 3) { 'Refusing to mount a whole drive; choose a project folder.'; exit 3 }
+$Project = Resolve-Dir $Project
+if (-not $Project) { exit 3 }
 
 $cfg = @{}
 if (Test-Path $CcoEnvFile) {
@@ -27,56 +40,174 @@ if (Test-Path $CcoEnvFile) {
 $img   = if ($cfg['CCO_CLAUDE_IMAGE']) { $cfg['CCO_CLAUDE_IMAGE'] } else { 'cco-claude' }
 $file  = if ($cfg['CCO_MODEL_FILE']) { $cfg['CCO_MODEL_FILE'] } else { 'Qwen2.5-7B-Instruct-Q4_K_M.gguf' }
 $model = [System.IO.Path]::GetFileNameWithoutExtension($file)
-if (-not $Mode) { $Mode = if ($cfg['CCO_CLAUDE_MODE']) { $cfg['CCO_CLAUDE_MODE'] } else { 'bare' } }
+
+# ---------------- project file ----------------
+$pc = $null
+$allowRisky = $true
+$pcFile = Join-Path $Project '.cco.json'
+if (-not $NoProjectConfig -and (Test-Path -LiteralPath $pcFile)) {
+  try { $pc = [System.IO.File]::ReadAllText($pcFile) | ConvertFrom-Json } catch { Write-Host ".cco.json is not valid JSON and is ignored: $($_.Exception.Message)"; $pc = $null }
+}
+if ($pc) {
+  $keys = @($pc.PSObject.Properties.Name)
+  foreach ($k in $keys) { if (@('mode', 'claude_args', 'env', 'add_dirs', 'append_system_prompt', 'config_volume') -notcontains $k) { Write-Host ".cco.json: unknown key '$k' (ignored)" } }
+  $risky = @($keys | Where-Object { @('claude_args', 'env', 'add_dirs', 'append_system_prompt') -contains $_ })
+  if ($risky.Count) {
+    $hash = (Get-FileHash -LiteralPath $pcFile -Algorithm SHA256).Hash
+    $apf = Join-Path $CcoRoot 'config\approved-projects.json'
+    $approved = @{}
+    if (Test-Path $apf) { try { (Get-Content $apf -Raw | ConvertFrom-Json).PSObject.Properties | ForEach-Object { $approved[$_.Name] = [string]$_.Value } } catch { } }
+    if ($approved[$Project.ToLower()] -ne $hash) {
+      Write-Host "The project file $pcFile asks for: $($risky -join ', ')"
+      if ($pc.env) { Write-Host ("  environment variables: " + (($pc.env.PSObject.Properties.Name) -join ', ')) }
+      if ($pc.add_dirs) { Write-Host ("  extra folders from your PC: " + ((@($pc.add_dirs) | ForEach-Object { if ($_ -is [string]) { $_ } else { $_.path } }) -join ', ')) }
+      if ($pc.claude_args) { Write-Host ("  Claude Code arguments: " + ((@($pc.claude_args) | ForEach-Object { "$_" }) -join ' ')) }
+      if ($pc.append_system_prompt) { Write-Host "  extra system prompt text: $($pc.append_system_prompt)" }
+      if ($DryRun) { Write-Host '(dry run: a real run would ask for your approval here)' }
+      elseif ($TrustProjectConfig) { $approved[$Project.ToLower()] = $hash; [System.IO.File]::WriteAllText($apf, ($approved | ConvertTo-Json), $u8) }
+      elseif ($Prompt) { Write-Host 'Non-interactive run: these settings are ignored (use -TrustProjectConfig to accept them).'; $allowRisky = $false }
+      else {
+        $ans = Read-Host 'Use these settings for this project? Type YES to approve (remembered until the file changes)'
+        if ($ans -ceq 'YES') { $approved[$Project.ToLower()] = $hash; [System.IO.File]::WriteAllText($apf, ($approved | ConvertTo-Json), $u8) } else { Write-Host 'Ignored.'; $allowRisky = $false }
+      }
+    }
+  }
+}
+$pMode = if ($pc -and $pc.mode) { [string]$pc.mode } else { '' }
+$pArgs = if ($pc -and $allowRisky -and $pc.claude_args) { @($pc.claude_args | ForEach-Object { "$_" }) } else { @() }
+$pAppend = if ($pc -and $allowRisky -and $pc.append_system_prompt) { [string]$pc.append_system_prompt } else { '' }
+$pDirs = if ($pc -and $allowRisky -and $pc.add_dirs) { @($pc.add_dirs) } else { @() }
+$pVol = if ($pc -and $pc.config_volume) { [string]$pc.config_volume } else { 'shared' }
+$envMap = [ordered]@{}
+if ($pc -and $allowRisky -and $pc.env) { foreach ($p in $pc.env.PSObject.Properties) { $envMap[$p.Name] = "$($p.Value)" } }
+
+# ---------------- mode ----------------
+if (-not $Mode) { $Mode = if ($pMode) { $pMode } elseif ($cfg['CCO_CLAUDE_MODE']) { $cfg['CCO_CLAUDE_MODE'] } else { 'bare' } }
 if ($Mode -notin 'bare', 'lean', 'full') { "Unknown mode '$Mode' (use bare, lean or full)."; exit 3 }
 $envFile  = Join-Path $CcoRoot 'docker\claude\claude.env'
 $modeFile = Join-Path $CcoRoot "docker\claude\mode-$Mode.env"
 if (-not (Test-Path $modeFile)) { "Mode file not found: $modeFile"; exit 3 }
+$pctx = Get-CcoProfileContext
+$ctxArg = "-e CLAUDE_CODE_MAX_CONTEXT_TOKENS=$(if ($pctx -gt 0) { $pctx } else { 32768 }) "
+$appendBare = 'You work in /workspace. Create new files with the Bash tool (for example cat > name <<''EOF'' ... EOF) and change existing files with the Edit tool. Never only print file contents in your answer: save them, then tell the user the file path.'
+$appendLean = 'You work in /workspace. To create a new file you MUST call the Write tool, and to change an existing file you MUST call the Edit tool. Never only print file contents in your answer. After saving, tell the user the file path.'
+$modeAppend = switch ($Mode) { 'bare' { $appendBare } 'lean' { $appendLean } default { '' } }
+$firstMsg = switch ($Mode) { 'bare' { 'about a minute' } 'lean' { 'about two minutes' } default { 'many minutes' } }
 
-switch ($Mode) {
-  'bare' { $modeFlags = '--append-system-prompt "You work in /workspace. Create new files with the Bash tool (for example cat > name <<''EOF'' ... EOF) and change existing files with the Edit tool. Never only print file contents in your answer: save them, then tell the user the file path."'; $firstMsg = 'about a minute' }
-  'lean' { $modeFlags = '--tools Bash,Read,Edit,Write --append-system-prompt "You work in /workspace. To create a new file you MUST call the Write tool, and to change an existing file you MUST call the Edit tool. Never only print file contents in your answer. After saving, tell the user the file path."'; $firstMsg = 'about three minutes' }
-  'full' { $modeFlags = ''; $firstMsg = 'about fifteen minutes' }
+# ---------------- environment variables ----------------
+$protected = 'ANTHROPIC_BASE_URL', 'ANTHROPIC_AUTH_TOKEN', 'ANTHROPIC_API_KEY', 'CLAUDE_CONFIG_DIR', 'CLAUDE_CODE_SIMPLE', 'CLAUDE_CODE_MAX_CONTEXT_TOKENS'
+foreach ($kv in $EnvVar) {
+  $i = $kv.IndexOf('=')
+  if ($i -lt 1) { "Invalid -EnvVar '$kv' (use KEY=VALUE)."; exit 3 }
+  $envMap[$kv.Substring(0, $i)] = $kv.Substring($i + 1)
+}
+foreach ($k in @($envMap.Keys)) {
+  if ($k -notmatch '^[A-Za-z_][A-Za-z0-9_]*$') { "Invalid environment variable name '$k'."; exit 3 }
+  if ($protected -contains $k) { "The environment variable $k is protected and cannot be set (it carries the connection to the engine or the mode)."; exit 3 }
+  if ("$($envMap[$k])" -match "[\r\n]") { "The value of $k contains a line break."; exit 3 }
 }
 
+# ---------------- extra folders ----------------
+$dirs = New-Object System.Collections.ArrayList
+foreach ($d in $pDirs) { $pth = if ($d -is [string]) { $d } else { [string]$d.path }; $ro = ($d -isnot [string]) -and ($d.readonly -eq $true); [void]$dirs.Add(@{ Path = $pth; RO = $ro }) }
+foreach ($d in $AddDir) { [void]$dirs.Add(@{ Path = $d; RO = $false }) }
+foreach ($d in $AddDirRO) { [void]$dirs.Add(@{ Path = $d; RO = $true }) }
+$mounts = ''
+$claudeDirArgs = @()
+$idx = 0
+foreach ($d in $dirs) {
+  $rp = Resolve-Dir $d.Path
+  if (-not $rp) { exit 3 }
+  $idx++
+  $mounts += "--mount `"type=bind,source=$rp,target=/mnt/add/$idx$(if ($d.RO) { ',readonly' })`" "
+  $claudeDirArgs += '--add-dir'; $claudeDirArgs += "/mnt/add/$idx"
+}
+
+# ---------------- Claude Code arguments ----------------
+$ca = New-Object System.Collections.ArrayList
+if ($Prompt) { [void]$ca.Add('-p'); [void]$ca.Add($Prompt) }
+if ($Mode -eq 'lean') { [void]$ca.Add('--tools'); [void]$ca.Add('Bash,Read,Edit,Write') }
+$appendText = (($modeAppend + ' ' + $pAppend)).Trim()
+if ($appendText) { [void]$ca.Add('--append-system-prompt'); [void]$ca.Add($appendText) }
+foreach ($x in $claudeDirArgs) { [void]$ca.Add($x) }
+if ($Prompt) { foreach ($x in '--permission-mode', 'acceptEdits', '--max-turns', '12', '--allowedTools', 'Read', 'Edit', 'Write', 'Bash') { [void]$ca.Add($x) } }
+foreach ($x in $pArgs) { [void]$ca.Add($x) }
+foreach ($x in $extra) { [void]$ca.Add($x) }
+
+# warnings about flags
+$helpFile = Join-Path $CcoRoot 'build\params\claude.help'
+$known = @{}
+if (Test-Path $helpFile) { foreach ($m in [regex]::Matches([System.IO.File]::ReadAllText($helpFile), '--[A-Za-z][A-Za-z0-9-]*')) { $known[$m.Value.ToLower()] = $true } }
+$needsNet = '--chrome', '--cloud', '--desktop', '--ide', '--remote-control', '--teleport', '--plugin-url', '--from-pr'
+foreach ($x in (@($pArgs) + @($extra))) {
+  if ($x -match '^--[A-Za-z]') {
+    $name = ($x -split '=')[0].ToLower()
+    if ($needsNet -contains $name) { Write-Host "Note: $name needs the internet or your desktop; it is expected not to work in the offline container." }
+    elseif ($known.Count -and -not $known.ContainsKey($name)) { Write-Host "Note: $name does not appear in 'claude --help' (inventory in build\params); it is passed on anyway." }
+  }
+}
+
+$vol = 'cco_claude_home'
+if ($pVol -eq 'project') {
+  $sha = [System.Security.Cryptography.SHA256]::Create()
+  $hex = ([System.BitConverter]::ToString($sha.ComputeHash([System.Text.Encoding]::UTF8.GetBytes($Project.ToLower()))) -replace '-', '').ToLower().Substring(0, 10)
+  $vol = "cco_claude_p_$hex"
+}
+
+if ($DryRun) {
+  "PROJECT=$Project"
+  "MODE=$Mode"
+  "CONFIG_VOLUME=$vol"
+  "MOUNTS=$($mounts.Trim())"
+  "ENV_KEYS=$(@($envMap.Keys) -join ',')"
+  "CONTEXT_ARG=$($ctxArg.Trim())"
+  "CLAUDE_ARGS_JSON=$(ConvertTo-Json -InputObject @($ca) -Compress)"
+  exit 0
+}
+
+# ---------------- engine, key, container ----------------
 "Project folder: $Project   Mode: $Mode"
 $r = Run-Docker 'version --format "server={{.Server.Version}}"' 15 $null 3
 if ($r.TimedOut -or $r.Exit -ne 0) { 'Docker is not answering. Start Rancher Desktop (dockerd / moby engine) and try again.'; exit 2 }
 $r = Run-Docker "image inspect --format `"{{.Id}}`" ${img}:cli" 20 $null 2
 if ($r.Exit -ne 0) { "Image ${img}:cli not found; run build-claude.ps1 first."; exit 3 }
-
 "Host memory: $(Mem)"
 if (-not (Ensure-CcoEngine 300)) { 'The engine is not ready; see the messages above.'; exit 1 }
 $key = Get-CcoKey
 if (-not $key) { 'Could not read the engine API key.'; exit 1 }
-
 if ($Prompt) { "Running non-interactively (mode $Mode)." }
 else { "Starting Claude Code (mode $Mode). The first message of a session needs $firstMsg of prompt processing when the engine was just started; later ones reuse the cache." }
 
 $name = 'cco-claude-' + ([guid]::NewGuid().ToString('N').Substring(0, 8))
 $tty = if ($Prompt) { '' } else { '-it' }
-if ($Prompt) {
-  $esc = $Prompt.Replace('"', '\"')
-  $cmdArgs = "-p `"$esc`" $modeFlags --permission-mode acceptEdits --max-turns 12 --allowedTools Read Edit Write Bash"
-} else {
-  $userArgs = ($extra | ForEach-Object { if ($_ -match '\s') { "`"$_`"" } else { "$_" } }) -join ' '
-  $cmdArgs = "$modeFlags $userArgs"
+$userEnvArg = ''
+$uef = $null
+if ($envMap.Count) {
+  $uef = Join-Path $env:TEMP ('cco-env-' + [guid]::NewGuid().ToString('N') + '.env')
+  [System.IO.File]::WriteAllText($uef, ((@($envMap.Keys | ForEach-Object { "$_=$($envMap[$_])" }) -join "`n") + "`n"), $u8)
+  $userEnvArg = "--env-file `"$uef`" "
 }
 $createArgs = "create $tty --name $name --network cco_net --workdir /workspace " +
   "--mount `"type=bind,source=$Project,target=/workspace`" " +
-  "--mount `"type=volume,source=cco_claude_home,target=/home/cco/.claude-cfg`" " +
-  "--env-file `"$envFile`" --env-file `"$modeFile`" -e ANTHROPIC_BASE_URL=http://engine:8888 -e CLAUDE_CONFIG_DIR=/home/cco/.claude-cfg " +
+  "--mount `"type=volume,source=$vol,target=/home/cco/.claude-cfg`" " + $mounts +
+  "--env-file `"$envFile`" --env-file `"$modeFile`" " + $userEnvArg +
+  "-e ANTHROPIC_BASE_URL=http://engine:8888 $ctxArg-e CLAUDE_CONFIG_DIR=/home/cco/.claude-cfg " +
   "-e ANTHROPIC_MODEL=$model -e ANTHROPIC_DEFAULT_HAIKU_MODEL=$model -e ANTHROPIC_DEFAULT_SONNET_MODEL=$model -e ANTHROPIC_DEFAULT_OPUS_MODEL=$model -e CLAUDE_CODE_SUBAGENT_MODEL=$model " +
-  "--label com.claude-code-offline.project=cco ${img}:cli cco-claude-entry $cmdArgs"
+  "--label com.claude-code-offline.project=cco ${img}:cli cco-claude-entry"
 $r = Run-Docker $createArgs 60 $null 2
+if ($uef) { Remove-Item -LiteralPath $uef -Force -ErrorAction SilentlyContinue }
 if ($r.Exit -ne 0) { "Could not create the Claude Code container:`n$($r.Text)"; exit 1 }
 
 $kf = Join-Path $env:TEMP ('cco-key-' + [guid]::NewGuid().ToString('N'))
+$af = Join-Path $env:TEMP ('cco-args-' + [guid]::NewGuid().ToString('N'))
 try {
   [System.IO.File]::WriteAllText($kf, $key)
+  [System.IO.File]::WriteAllBytes($af, [System.Text.Encoding]::UTF8.GetBytes((@($ca | ForEach-Object { "$_" + [char]0 }) -join '')))
   $r = Run-Docker "cp `"$kf`" ${name}:/tmp/cco-engine-key" 30 $null 2
   if ($r.Exit -ne 0) { "Could not copy the key into the container:`n$($r.Text.Replace($key, '<key>'))"; Run-Docker "rm -f $name" 30 $null 2 | Out-Null; exit 1 }
-} finally { Remove-Item -LiteralPath $kf -Force -ErrorAction SilentlyContinue }
+  $r = Run-Docker "cp `"$af`" ${name}:/tmp/cco-claude-args" 30 $null 2
+  if ($r.Exit -ne 0) { "Could not copy the arguments into the container:`n$($r.Text)"; Run-Docker "rm -f $name" 30 $null 2 | Out-Null; exit 1 }
+} finally { Remove-Item -LiteralPath $kf, $af -Force -ErrorAction SilentlyContinue }
 
 $rc = 1
 try {

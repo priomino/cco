@@ -23,3 +23,18 @@ First release. Windows 11, CPU only.
 ## v1.1.0 (in progress)
 - Parameter inventory of llama-server, Unsloth and Claude Code (build log step 30); environment pass-through experiment (step 31).
 - Unsloth extra-arguments mechanism found by source scan (build log step 32); load schema inspection (step 33).
+- Unsloth LoadRequest schema inspected; design direction: drive the engine through its API (build log step 33, architecture D33).
+- Live flag catalog read from the engine; API-driven speed probe (build log steps 34 and 35).
+- API speed probe with explicit resets and a copy benchmark (build log steps 35 and 36).
+- `fetch-model.ps1` (general GGUF downloader with checksum verification); draft-model speculation variants in the speed probe (build log steps 36 and 37).
+- Draft-model speculation measured (slower on this CPU); candidate-model catalogue probe `catalog-probe.ps1` and `config/catalog-seed.txt` (build log steps 37 and 38).
+- Candidate model catalogue with licences, sizes and speed ceilings; second seed list (build log steps 38 and 39).
+- Candidate pipeline `tune-candidate.ps1` (download, API speed test, quality gate, delete); results in `build/tuning/results.jsonl` (build log steps 39 and 40).
+- Memory guard before engine starts, VM cache helper, candidate pipeline v2 with honest deletion check (build log steps 40 and 41).
+- `mem-report.ps1`, load-mode variants and memory lines in the speed probe, `.wslconfig` reclaim setting (build log steps 40 and 43).
+- Host snapshot next to every speed measurement, KV and context variants, first complete candidate run (build log steps 43 and 44).
+- Quiet-host guard, `tune-queue.ps1` and `tune-report.ps1` (build log steps 44 and 45).
+- Engine profiles: `profile-use.ps1`, automatic application after the engine starts, `test-profile.ps1`; candidate queue results (build log steps 45 and 46).
+- `tune-profiles.ps1`: real-task measurement per engine profile (build log steps 46 and 47).
+- Shipped profiles rewritten from real-task measurements: `fast-4b-32k` (12 batch threads), `fast-4b-16k` (low memory) (build log steps 47 and 48).
+- `claude.ps1` v4: any Claude Code flag after `--`, extra folders, environment variables, `-DryRun`, project settings `.cco.json` with approval (build log step 49, architecture D43).

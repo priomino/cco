@@ -66,6 +66,7 @@ function Stop-CcoEngine {
 # Starts the stack and waits until the model is loaded. Returns $true or $false.
 function Start-CcoEngine([int]$WaitSec = 300) {
   Ensure-CcoEnv | Out-Null
+  if (-not (Wait-CcoCommit 8.0 300)) { return $false }
   Compose 'down' 120 3 | Out-Null
   $r = Compose 'up -d' 180 4
   Write-Host $r.Text
@@ -111,7 +112,9 @@ function Ensure-CcoEngine([int]$WaitSec = 300) {
     Write-Host 'Engine is running but the model did not finish loading.'
     return $false
   }
-  return (Start-CcoEngine $WaitSec)
+  $ok = Start-CcoEngine $WaitSec
+  if ($ok) { [void](Apply-CcoProfile) }
+  return $ok
 }
 
 # Returns the engine container's health status: starting, healthy, unhealthy, none (no check) or the docker error text.
@@ -141,4 +144,109 @@ function Ensure-CcoEnv {
     $changed = $true
   }
   return $changed
+}
+
+# Free Windows commit (physical memory plus page file not yet promised) in GiB.
+function Get-CcoFreeCommitGiB {
+  $o = Get-CimInstance Win32_OperatingSystem
+  return [math]::Round($o.FreeVirtualMemory / 1MB, 1)
+}
+
+# Waits until the free Windows commit is at least MinGiB (loading the model needs about 9 GiB of headroom). Returns $true or $false.
+# CCO_SKIP_COMMIT_CHECK=1 disables the check.
+function Wait-CcoCommit([double]$MinGiB = 8.0, [int]$WaitSec = 300) {
+  if ($env:CCO_SKIP_COMMIT_CHECK -eq '1') { return $true }
+  $sw = [System.Diagnostics.Stopwatch]::StartNew()
+  while ($true) {
+    $free = Get-CcoFreeCommitGiB
+    if ($free -ge $MinGiB) { return $true }
+    if ($sw.Elapsed.TotalSeconds -ge $WaitSec) {
+      Write-Host ("Free Windows commit is only {0} GiB; at least {1} GiB are needed to load the model safely. Close heavy applications, wait a few minutes (the Docker VM gives memory back slowly), or set CCO_SKIP_COMMIT_CHECK=1 to start anyway at your own risk." -f $free, $MinGiB)
+      return $false
+    }
+    Write-Host ("[{0,4}s] waiting for Windows memory: free commit {1} GiB, need {2} GiB" -f [int]$sw.Elapsed.TotalSeconds, $free, $MinGiB)
+    Start-Sleep -Seconds 20
+  }
+}
+
+# Best effort: drops the Linux page cache inside the Rancher Desktop VM so that the next model load reuses that memory.
+function Drop-CcoVmCache {
+  try {
+    $names = @(& wsl.exe -l -q 2>$null | ForEach-Object { ($_ -replace "`0", '').Trim() } | Where-Object { $_ })
+    $d = $names | Where-Object { $_ -eq 'rancher-desktop' } | Select-Object -First 1
+    if (-not $d) { return $false }
+    & wsl.exe -d $d -u root sh -c "sync; echo 3 > /proc/sys/vm/drop_caches" 2>$null | Out-Null
+    return ($LASTEXITCODE -eq 0)
+  } catch { return $false }
+}
+
+# One line describing the host state that decides benchmark quality: CPU load and clock, power plan, AC or battery, busiest processes.
+function Get-CcoHostSnapshot {
+  try {
+    $p = Get-CimInstance Win32_Processor | Select-Object -First 1
+    $plan = (& powercfg /getactivescheme 2>$null) -replace '^.*\(', '' -replace '\).*$', ''
+    $bat = Get-CimInstance Win32_Battery -ErrorAction SilentlyContinue
+    $power = if ($bat) { if (@(1, 4, 5) -contains [int]$bat.BatteryStatus) { 'ON BATTERY' } else { 'AC' } } else { 'no battery' }
+    $top = @(Get-CimInstance Win32_PerfFormattedData_PerfProc_Process -ErrorAction SilentlyContinue | Where-Object { $_.Name -ne '_Total' -and $_.Name -ne 'Idle' } | Sort-Object PercentProcessorTime -Descending | Select-Object -First 5 | ForEach-Object { '{0} {1}%' -f ($_.Name -replace '#\d+$', ''), $_.PercentProcessorTime })
+    return ('CPU load {0}%, clock {1} of {2} MHz, power plan [{3}], {4}; busiest: {5}' -f $p.LoadPercentage, $p.CurrentClockSpeed, $p.MaxClockSpeed, $plan.Trim(), $power, ($top -join ', '))
+  } catch { return "host snapshot unavailable: $($_.Exception.Message)" }
+}
+
+# Waits until the host is quiet enough for a valid speed measurement: average CPU load over about 12 s at most MaxLoadPct.
+# Returns $true or $false. CCO_SKIP_QUIET_CHECK=1 disables the check.
+function Wait-CcoQuietHost([double]$MaxLoadPct = 35, [int]$WaitSec = 300) {
+  if ($env:CCO_SKIP_QUIET_CHECK -eq '1') { return $true }
+  $sw = [System.Diagnostics.Stopwatch]::StartNew()
+  while ($true) {
+    $vals = @()
+    for ($i = 0; $i -lt 6; $i++) {
+      $l = (Get-CimInstance Win32_Processor | Select-Object -First 1).LoadPercentage
+      $vals += [double]$l
+      Start-Sleep -Seconds 2
+    }
+    $avg = [math]::Round(($vals | Measure-Object -Average).Average, 0)
+    if ($avg -le $MaxLoadPct) { Write-Host "host is quiet: average CPU load $avg% (limit $MaxLoadPct%)"; return $true }
+    Write-Host "host is busy: average CPU load $avg% (limit $MaxLoadPct%): $(Get-CcoHostSnapshot)"
+    if ($sw.Elapsed.TotalSeconds -ge $WaitSec) {
+      Write-Host 'Close the busy applications (browsers, editors, desktop apps) and run again, or set CCO_SKIP_QUIET_CHECK=1 to measure anyway (the numbers will not be valid).'
+      return $false
+    }
+    Start-Sleep -Seconds 30
+  }
+}
+
+# The active engine profile (config\profile.json) or $null.
+function Get-CcoProfile {
+  $f = Join-Path $CcoRoot 'config\profile.json'
+  if (-not (Test-Path $f)) { return $null }
+  try { return (Get-Content $f -Raw | ConvertFrom-Json) } catch { Write-Host "config\profile.json is not valid JSON: $($_.Exception.Message)"; return $null }
+}
+
+# Context size of the active profile (0 when there is none).
+function Get-CcoProfileContext {
+  $p = Get-CcoProfile
+  if ($p -and $p.context) { return [int]$p.context }
+  return 0
+}
+
+# Applies the active profile to the running engine through Unsloth's API (one reload). Returns $true or $false.
+# CCO_NO_PROFILE=1 skips it.
+function Apply-CcoProfile {
+  if ($env:CCO_NO_PROFILE -eq '1') { return $false }
+  $p = Get-CcoProfile
+  if (-not $p) { return $false }
+  Write-Host "Applying engine profile '$($p.name)' ..."
+  $py = (Get-Content (Join-Path $CcoRoot 'tests\tuning\apply_profile.py') -Raw) -replace "`r`n", "`n"
+  $tmp = Join-Path $env:TEMP ('cco-profile-' + [guid]::NewGuid().ToString('N') + '.json')
+  try {
+    [System.IO.File]::WriteAllText($tmp, ($p | ConvertTo-Json -Depth 6), (New-Object System.Text.UTF8Encoding($false)))
+    $c = Run-Docker "cp `"$tmp`" ${CcoContainer}:/tmp/cco-profile.json" 30 $null 2
+    if ($c.Exit -ne 0) { Write-Host "Could not copy the profile into the engine: $($c.Text)"; return $false }
+  } finally { Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue }
+  $r = Run-Docker "exec -i $CcoContainer /home/cco/.unsloth/studio/unsloth_studio/bin/python - /tmp/cco-profile.json" 900 $py 1
+  $txt = ($r.Text -replace 'sk-unsloth-[A-Za-z0-9_\-]+', '<key>').Trim()
+  Write-Host $txt
+  if ($r.Exit -eq 0 -and $txt -match 'PROFILE_APPLIED') { return $true }
+  Write-Host 'The profile could not be applied; the engine keeps its default settings.'
+  return $false
 }

@@ -125,3 +125,13 @@
 - **Symptom:** `validate-config.ps1` or a script reports 0.8-0.9 GiB of free Windows commit shortly after `down.ps1`.
 - **Cause:** the WSL VM that hosts the containers keeps its memory for a while after the engine stops; Windows gets it back slowly. Observed: the next engine start still worked every time.
 - **Fix:** wait a minute before the next start if the docker client ever crashes again (see the "cannot allocate memory" entry). WSL also has an `autoMemoryReclaim` setting in `.wslconfig` (verify the exact name and values in Microsoft's WSL documentation); changing it restarts WSL and every container in it.
+## A comma-separated list given to a script with "powershell -File" arrives as one string
+- **Symptom:** `powershell -File .\script.ps1 -Variants a,b,c` reports an unknown value "a,b,c".
+- **Cause:** with `-File`, PowerShell does not split comma lists for array parameters; the script receives the single string `a,b,c`.
+- **Fix:** split inside the script (`$X = @($X | ForEach-Object { $_ -split '[,\s]+' } | Where-Object { $_ })`), or run the script with `-Command` or from an open PowerShell session instead of `-File`.
+
+## The Docker engine disappears after a memory crash ("The system cannot find the file specified" on the docker_engine pipe)
+- **Symptom:** during a model load the Windows docker client crashes with a memory error, free Windows commit reads 0.0 GiB, and afterwards every docker command fails with `open //./pipe/docker_engine: The system cannot find the file specified`; other containers (for example an Immich stack) are down too.
+- **Cause:** Windows commit (RAM plus page file) was exhausted while the Docker VM and the model load grew; the VM or Rancher Desktop's engine was killed.
+- **Recovery:** quit Rancher Desktop from the tray icon, run `wsl --shutdown`, wait 10 seconds, start Rancher Desktop and wait until the engine runs; then run `down.ps1` and check `docker ps`.
+- **Prevention:** `Start-CcoEngine` now waits for at least 8 GiB of free commit and refuses to start otherwise (`CCO_SKIP_COMMIT_CHECK=1` overrides it); see the WSL memory settings in docs/04-upgrading.md once applied (`autoMemoryReclaim`, page file).

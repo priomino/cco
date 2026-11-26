@@ -31,3 +31,7 @@ Physics note for item 7: generation speed on CPU is limited by memory bandwidth 
 - "t/s" means tokens per second. The tuner has two adjustable targets: generation speed (default 10) and prompt-processing speed (default: measured and reported, no minimum); the generation target decides the selection.
 - The tuner's download mode is a setting: `one-by-one` (default: download a candidate, test it, delete it unless it is the best so far) or `all`.
 - Scope of per-project settings (Claude Code side only, or also an engine profile per project): pending the owner's choice.
+
+### Decisions taken (owner, 2026-10-19)
+- Candidate set for the tuner: first tier (Qwen3-4B-Instruct-2507, Qwen3.5-4B with its MTP variant, Granite 4.2 3B, SmolLM3-3B, Qwen3-1.7B) plus gpt-oss-20b after a Docker VM memory and page-file change.
+- Rule: tested models are not left on disk; each candidate is deleted right after its test, the winner is downloaded again when adopted.

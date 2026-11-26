@@ -1,0 +1,7 @@
+# Step 40 - First candidate run and the memory crash (v1.1.0)
+
+**Goal:** run the first real candidate (Qwen3-4B-Instruct-2507 Q4_K_M) through download, speed variants, quality gate and deletion.
+
+**What happened:** the download and checksum succeeded (2,497,281,120 bytes). `up.ps1` then started the engine with the 7B main model (compose default) at 6.4 GiB free Windows commit; during the load free commit reached 0.0 GiB, the Windows docker client crashed with a memory error and the Docker engine disappeared (Rancher Desktop's VM went down, the Immich containers with it). Recovery: quit Rancher Desktop, `wsl --shutdown`, restart; all containers came back healthy; the candidate file was deleted by hand. The pipeline's own deletion check had reported success although Docker was down (fixed in step 41, together with a commit guard).
+
+**Diagnostics (2026-10-20):** commit limit 37.5 GiB (31.4 GB RAM plus a page file of about 6 GiB), free commit 9.0 GiB at idle with only the Immich stack running, no `.wslconfig`, WSL 2.6.3.0, C: 15.8 GiB free, Docker VM 15.3 GiB (fresh: 14.1 GiB free, 0.78 GiB cache). The twelve largest processes hold about 7 GiB while about 28.5 GiB are committed: the rest is outside per-process private bytes (to be broken down with `mem-report.ps1`). Unsloth's `load_mode` accepts auto, none, mmap, mlock, mmap+mlock and dio; `unsloth run` uses `none`, API loads that omit it use the llama.cpp default (memory-mapped).

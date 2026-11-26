@@ -20,3 +20,9 @@ Thumbs.db
 # --- v1.1 build output
 build/
 *.orig
+
+# the active engine profile is a per-machine choice (config/profiles/ holds the shipped ones)
+config/profile.json
+
+# approvals of per-project settings files (.cco.json) are per machine
+config/approved-projects.json

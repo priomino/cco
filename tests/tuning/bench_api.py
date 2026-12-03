@@ -46,6 +46,8 @@ VARIANTS = {
     "draft05_n8": {"fields": {}, "extras": ["-tb", "12", "--spec-type", "draft-simple", "--spec-draft-model", "/models/Qwen2.5-0.5B-Instruct-Q4_K_M.gguf", "--spec-draft-n-max", "8"], "drop": ["speculative_type"], "expect": {"threads_batch": "12"}},
     "draft05_n16": {"fields": {}, "extras": ["-tb", "12", "--spec-type", "draft-simple", "--spec-draft-model", "/models/Qwen2.5-0.5B-Instruct-Q4_K_M.gguf", "--spec-draft-n-max", "16"], "drop": ["speculative_type"], "expect": {"threads_batch": "12"}},
     "draft05_mod": {"fields": {}, "extras": ["-tb", "12", "--spec-type", "draft-simple,ngram-mod", "--spec-draft-model", "/models/Qwen2.5-0.5B-Instruct-Q4_K_M.gguf", "--spec-draft-n-max", "8"], "drop": ["speculative_type"], "expect": {"threads_batch": "12"}},
+    "draft03_n3_q3": {"fields": {}, "extras": ["-tb", "12", "--spec-type", "draft-simple", "--spec-draft-model", "/models/Qwen2.5-0.5B-Instruct-Q3_K_M.gguf", "--spec-draft-n-max", "3"], "drop": ["speculative_type"], "expect": {"threads_batch": "12"}},
+    "draft03_n4_q3": {"fields": {}, "extras": ["-tb", "12", "--spec-type", "draft-simple", "--spec-draft-model", "/models/Qwen2.5-0.5B-Instruct-Q3_K_M.gguf", "--spec-draft-n-max", "4"], "drop": ["speculative_type"], "expect": {"threads_batch": "12"}},
 }
 
 CODE = """def process(items):

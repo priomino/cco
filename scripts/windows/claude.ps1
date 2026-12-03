@@ -1,13 +1,15 @@
 # claude.ps1 (v4) - one-command entry point: starts the engine if needed, then opens Claude Code on a project folder.
 # Usage:  powershell -ExecutionPolicy Bypass -File .\claude.ps1 [-Project <folder>] [-Mode bare|lean|full] [-Prompt "<text>"] [-KeepEngine]
-#           [-AddDir <folder> ...] [-AddDirRO <folder> ...] [-EnvVar KEY=VALUE ...] [-NoProjectConfig] [-TrustProjectConfig] [-DryRun] [-- <any claude arguments>]
+#           [-AddDir <folder> ...] [-AddDirRO <folder> ...] [-EnvVar KEY=VALUE ...] [-NoProjectConfig] [-TrustProjectConfig] [-DryRun] [-ClaudeArgs "<flags>"] [-ClaudeArgsFile <file>]
 #   no -Prompt : interactive Claude Code in this terminal;  -Prompt : non-interactive (claude -p), prints the answer and exits
-#   everything after "--" is passed to claude exactly as written (put Claude Code's own flags there)
+#   Claude Code flags: -ClaudeArgs "<flags>" (one string, quotes allowed) or -ClaudeArgsFile <JSON array file>; stray arguments are refused
 #   project settings: a file .cco.json in the project folder (see docs/08-claude-parameters.md)
+[CmdletBinding(PositionalBinding = $false)]
 param(
-  [string]$Project, [string]$Prompt, [string]$Mode,
+  [Parameter(Position = 0)][string]$Project, [string]$Prompt, [string]$Mode,
   [switch]$KeepEngine, [switch]$StopEngineOnExit,
   [string[]]$AddDir = @(), [string[]]$AddDirRO = @(), [string[]]$EnvVar = @(),
+  [string]$ClaudeArgs = '', [string]$ClaudeArgsFile = '',
   [switch]$NoProjectConfig, [switch]$TrustProjectConfig, [switch]$DryRun
 )
 $ErrorActionPreference = 'Continue'
@@ -27,6 +29,29 @@ function Resolve-Dir([string]$p) {
   return $r
 }
 
+function Split-ArgString([string]$s) {
+  $out = New-Object System.Collections.ArrayList
+  $sb = New-Object System.Text.StringBuilder
+  $q = [char]0; $inTok = $false
+  foreach ($ch in $s.ToCharArray()) {
+    if ($q -ne [char]0) {
+      if ($ch -eq $q) { $q = [char]0 } else { [void]$sb.Append($ch) }
+    } elseif ($ch -eq [char]34 -or $ch -eq [char]39) { $q = $ch; $inTok = $true }
+    elseif ([char]::IsWhiteSpace($ch)) { if ($inTok -or $sb.Length) { [void]$out.Add($sb.ToString()); [void]$sb.Clear(); $inTok = $false } }
+    else { [void]$sb.Append($ch); $inTok = $true }
+  }
+  if ($q -ne [char]0) { throw 'Unbalanced quote in -ClaudeArgs' }
+  if ($inTok -or $sb.Length) { [void]$out.Add($sb.ToString()) }
+  return $out.ToArray()
+}
+$fromFile = @()
+if ($ClaudeArgsFile) {
+  if (-not (Test-Path -LiteralPath $ClaudeArgsFile)) { "Arguments file not found: $ClaudeArgsFile"; exit 3 }
+  try { $j = [System.IO.File]::ReadAllText($ClaudeArgsFile) | ConvertFrom-Json; foreach ($x in @($j)) { $fromFile += "$x" } } catch { "The arguments file is not a JSON array of strings: $($_.Exception.Message)"; exit 3 }
+}
+$fromString = @()
+if ($ClaudeArgs) { try { $fromString = @(Split-ArgString $ClaudeArgs) } catch { $_.Exception.Message; exit 3 } }
+$extra = @($fromFile) + @($fromString) + @($extra)
 if (-not $Project) { $Project = (Get-Location).Path }
 $Project = Resolve-Dir $Project
 if (-not $Project) { exit 3 }

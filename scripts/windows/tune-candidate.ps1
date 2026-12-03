@@ -89,6 +89,14 @@ catch { if ("$_" -ne 'stop') { Write-Host "ERROR: $_"; $status = 'ERROR' } }
 finally {
   if ($null -ne $envBackup) { [System.IO.File]::WriteAllText($CcoEnvFile, $envBackup, $u8); Write-Host 'config\.env restored.' }
   if (Docker-Ok) { & (Join-Path $here 'down.ps1') | Out-Null }
+  if (Docker-Ok) {
+    $dropped = Drop-CcoVmCache; Write-Host "VM page cache dropped after stop: $dropped"
+    Write-Host "Pruning unused Docker objects to reclaim disk space..."
+    $p = Run-Docker 'system prune -f' 60 $null 2
+    Write-Host $p.Text
+    Write-Host "Letting WSL reclaim memory before next candidate..."
+    Start-Sleep -Seconds 20
+  }
   if (-not $Keep -and $downloaded) {
     $rm = Run-Docker "run --rm --user 0:0 -v cco_models:/models ${img}:cpu rm -f /models/$File /models/$File.part" 120 $null 2
     $ls = Run-Docker "run --rm -v cco_models:/models:ro ${img}:cpu ls /models" 60 $null 2

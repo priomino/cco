@@ -4,11 +4,17 @@
 
 ## Passing flags and options
 
-    claude.ps1 -Project C:\work\app -- --model sonnet --append-system-prompt "be brief" --verbose
+Use `-ClaudeArgs` (one string) or `-ClaudeArgsFile` (a JSON array); both work from any PowerShell window and with `powershell -File`:
 
-- Everything after `--` goes to `claude` exactly as written (the arguments are written to a file, copied into the container and read by the container's entry script, so spaces and quotes survive).
+    claude.ps1 -Project C:\work\app -ClaudeArgs "--model sonnet --append-system-prompt 'be brief' --verbose"
+    claude.ps1 -Project C:\work\app -ClaudeArgsFile C:\work\args.json
+
+- `-ClaudeArgs "<flags>"`: split into tokens by a small parser that honours double and single quotes (use single quotes inside the string for values with spaces); backslashes are literal, so Windows paths work. An unbalanced quote is refused.
+- `-ClaudeArgsFile <file>`: a JSON array of strings, for example `["--effort","low","--name","my project"]`; each element is one token exactly.
+- Do not put Claude Code's flags directly on the command line or after `--`: with `powershell -File` PowerShell reads `--` as a parameter name, and in an open session the tokens after it bind to the script's own positional parameters first. Stray arguments are refused with an error; use `-ClaudeArgs` or `-ClaudeArgsFile`. The project folder is the only positional argument (`claude.ps1 C:\work\app` works).
+- Order: arguments of the project file, then `-ClaudeArgsFile`, then `-ClaudeArgs`. The arguments reach Claude Code through a file copied into the container, so no quoting layer of Windows, docker or the shell is involved.
 - `-Prompt "<text>"` runs non-interactively (`claude -p`); edits are accepted automatically in that mode.
-- `-AddDir <folder>` and `-AddDirRO <folder>`: extra folders from your PC, mounted at `/mnt/add/N` (read-write or read-only) with `--add-dir`. Separate several folders with `;` (or with commas when you call the script from an open PowerShell session; `powershell -File` passes a comma list as one string).
+- `-AddDir <folder>` and `-AddDirRO <folder>`: extra folders from your PC, mounted at `/mnt/add/N` (read-write or read-only) with `--add-dir`. Separate several folders with `;` (or with commas in an open PowerShell session; `powershell -File` passes a comma list as one string).
 - `-EnvVar KEY=VALUE` (several values separated by `;`, for example `-EnvVar "A=1;B=two words"`): environment variables for Claude Code. Protected and refused: `ANTHROPIC_BASE_URL`, `ANTHROPIC_AUTH_TOKEN`, `ANTHROPIC_API_KEY`, `CLAUDE_CONFIG_DIR`, `CLAUDE_CODE_SIMPLE`, `CLAUDE_CODE_MAX_CONTEXT_TOKENS` (the context comes from the engine profile).
 - `-DryRun` prints the arguments, mounts and environment keys without starting anything.
 - Flags that need the internet or your desktop (`--chrome`, `--cloud`, `--desktop`, `--ide`, `--remote-control`, `--teleport`, `--plugin-url`, `--from-pr`) are reported and passed on; they are expected not to work in the offline container. Flags missing from the inventory of `claude --help` (`build\params`, made by `inventory-params.ps1`) are reported too.

@@ -38,3 +38,4 @@ First release. Windows 11, CPU only.
 - `tune-profiles.ps1`: real-task measurement per engine profile (build log steps 46 and 47).
 - Shipped profiles rewritten from real-task measurements: `fast-4b-32k` (12 batch threads), `fast-4b-16k` (low memory) (build log steps 47 and 48).
 - `claude.ps1` v4: any Claude Code flag after `--`, extra folders, environment variables, `-DryRun`, project settings `.cco.json` with approval (build log step 49, architecture D43).
+- `config/tune-target.json` (generation target 20 tokens/s), `tune-report.ps1` v2 with the verdict, `probe-sparse.ps1` (build log step 53, architecture D44).

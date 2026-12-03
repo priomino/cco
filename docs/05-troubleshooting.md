@@ -135,3 +135,13 @@
 - **Cause:** Windows commit (RAM plus page file) was exhausted while the Docker VM and the model load grew; the VM or Rancher Desktop's engine was killed.
 - **Recovery:** quit Rancher Desktop from the tray icon, run `wsl --shutdown`, wait 10 seconds, start Rancher Desktop and wait until the engine runs; then run `down.ps1` and check `docker ps`.
 - **Prevention:** `Start-CcoEngine` now waits for at least 8 GiB of free commit and refuses to start otherwise (`CCO_SKIP_COMMIT_CHECK=1` overrides it); see the WSL memory settings in docs/04-upgrading.md once applied (`autoMemoryReclaim`, page file).
+
+## "Parameter cannot be processed because the parameter name '' is ambiguous" with a "--" argument
+- **Symptom:** `powershell -File .\claude.ps1 -Project X -- --model foo` fails with an empty parameter name that is "ambiguous" between all parameters.
+- **Cause:** with `powershell -File`, a literal `--` is read as a parameter, not as the end-of-parameters marker (it is the marker only inside an open PowerShell session).
+- **Fix:** pass Claude Code's flags with `-ClaudeArgs "<flags>"` or `-ClaudeArgsFile <file.json>`; see docs/08-claude-parameters.md. Single-dash flags (`-p`, `-c`) would also be read as abbreviations of the script's own parameters, which is another reason not to pass flags directly.
+
+## Stray arguments to claude.ps1 are refused
+- **Symptom:** `claude.ps1 -Project X foo` fails with "A positional parameter cannot be found that accepts argument 'foo'".
+- **Cause:** only the project folder is a positional parameter. Tokens after `--` would bind to the script's own positional parameters (for example `--model foo` used to become the prompt and the mode), so the `--` route was removed.
+- **Fix:** pass Claude Code's flags with `-ClaudeArgs "<flags>"` or `-ClaudeArgsFile <file.json>`; see docs/08-claude-parameters.md.

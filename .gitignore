@@ -21,8 +21,12 @@ Thumbs.db
 build/
 *.orig
 
-# the active engine profile is a per-machine choice (config/profiles/ holds the shipped ones)
+# per-machine engine profiles (each PC generates its own)
+config/profiles/
 config/profile.json
 
 # approvals of per-project settings files (.cco.json) are per machine
 config/approved-projects.json
+
+# transient session logs (not part of the repo)
+session_*.txt

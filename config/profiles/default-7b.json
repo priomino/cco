@@ -1,9 +1,0 @@
-{
-  "name": "default-7b",
-  "description": "Qwen2.5-7B-Instruct Q4_K_M with 12 batch threads (prompt processing +15%). Measured: about 6 tokens/s on prose, 23 tokens/s prompt processing, bare file task 87 to 95 s.",
-  "model": { "repo": "bartowski/Qwen2.5-7B-Instruct-GGUF", "file": "Qwen2.5-7B-Instruct-Q4_K_M.gguf" },
-  "context": 32768,
-  "parallel": 1,
-  "load": { "cache_type_kv": "f16", "n_batch": 2048, "n_ubatch": 512, "load_mode": "auto" },
-  "extra_args": ["-tb", "12"]
-}

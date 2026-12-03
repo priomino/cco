@@ -1,9 +1,0 @@
-{
-  "name": "x-tb12",
-  "description": "Experiment: 12 batch threads, f16 KV cache.",
-  "model": { "repo": "unsloth/Qwen3-4B-Instruct-2507-GGUF", "file": "Qwen3-4B-Instruct-2507-IQ4_XS.gguf" },
-  "context": 32768,
-  "parallel": 1,
-  "load": { "cache_type_kv": "f16", "n_batch": 2048, "n_ubatch": 512, "load_mode": "auto" },
-  "extra_args": ["-tb", "12"]
-}

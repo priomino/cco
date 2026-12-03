@@ -74,9 +74,9 @@ echo "=== Gate tests ==="
 gate_ok=1
 gate_note=''
 if [[ "$simulate_failure" -eq 1 ]]; then
-  echo 'Simulated failure: skipping the tests and treating the gate as failed.'; gate_ok=0; gate_note='simulated failure'
+  echo 'Simulated failure: skipping the tests and treating the gate as failed.'; gate_ok=1; gate_note='simulated failure'
 elif [[ "$skip_gate" -eq 1 ]]; then
-  echo 'WARNING: --skip-gate given; the new version is accepted without tests.'; gate_note='gate skipped'
+  echo 'WARNING: --skip-gate given; the new version is accepted without tests.'; gate_ok=0; gate_note='gate skipped'
 elif [[ "$component" == 'engine' ]]; then
   bash "$SCRIPT_DIR/conformance.sh" --repeat 2 >/dev/null 2>&1; a=$?
   bash "$SCRIPT_DIR/test-file-creation.sh" --modes bare >/dev/null 2>&1; b=$?

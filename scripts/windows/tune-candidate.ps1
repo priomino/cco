@@ -46,7 +46,8 @@ try {
 
   # from here on the engine must load the candidate, not the main model
   $envBackup = [System.IO.File]::ReadAllText($CcoEnvFile)
-  $newEnv = if ($envBackup -match '(?m)^\s*CCO_MODEL_FILE\s*=.*$') { [regex]::Replace($envBackup, '(?m)^\s*CCO_MODEL_FILE\s*=.*$', "CCO_MODEL_FILE=$File") } else { $envBackup.TrimEnd() + "`nCCO_MODEL_FILE=$File`n" }
+  $escapedFile = [regex]::Escape($File)
+  $newEnv = if ($envBackup -match '(?m)^\s*CCO_MODEL_FILE\s*=.*$') { [regex]::Replace($envBackup, '(?m)^\s*CCO_MODEL_FILE\s*=.*$', "CCO_MODEL_FILE=$escapedFile") } else { $envBackup.TrimEnd() + "`nCCO_MODEL_FILE=$File`n" }
   [System.IO.File]::WriteAllText($CcoEnvFile, $newEnv, $u8)
   Write-Host 'config\.env now points at the candidate (restored at the end).'
 

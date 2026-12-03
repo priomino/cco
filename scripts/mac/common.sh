@@ -37,6 +37,12 @@ mem() {
   echo "free RAM ${free_ram} GiB (approx)"
 }
 
+# On macOS there is no Windows-style commit limit; the engine's ~9 GiB
+# loading headroom is checked implicitly by the model load. Keep the
+# signature the Windows callers expect (wait_cco_commit MinGiB WaitSec)
+# as a no-op so start_cco_engine is not aborted on mac.
+wait_cco_commit() { return 0; }
+
 compose() {
   local sub="$1"; local sec="$2"; local tries="${3:-3}"
   run_docker "compose --project-directory \"$CCO_ROOT\" --env-file \"$CCO_ENV_FILE\" -f \"$CCO_COMPOSE\" --profile cpu $sub" "$sec" "" "$tries"

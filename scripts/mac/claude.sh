@@ -332,7 +332,7 @@ create_args+="--mount \"type=bind,source=$project,target=/workspace\" "
 create_args+="--mount \"type=volume,source=$vol,target=/home/cco/.claude-cfg\" "
 create_args+="$mounts "
 create_args+="--env-file \"$env_file\" --env-file \"$mode_file\" $user_env_arg "
-create_args+="-e ANTHROPIC_BASE_URL=http://engine:8888 $ctx_arg-e CLAUDE_CONFIG_DIR=/home/cco/.claude-cfg "
+create_args+="-e ANTHROPIC_BASE_URL=http://engine:8888 $ctx_arg -e CLAUDE_CONFIG_DIR=/home/cco/.claude-cfg "
 create_args+="-e ANTHROPIC_MODEL=$model -e ANTHROPIC_DEFAULT_HAIKU_MODEL=$model -e ANTHROPIC_DEFAULT_SONNET_MODEL=$model -e ANTHROPIC_DEFAULT_OPUS_MODEL=$model -e CLAUDE_CODE_SUBAGENT_MODEL=$model "
 create_args+="--label com.claude-code-offline.project=cco ${img}:cli cco-claude-entry"
 

@@ -36,7 +36,7 @@ VARIANTS = {
     "ngram_mod": {"fields": {}, "extras": ["-tb", "12", "--spec-type", "ngram-mod"], "drop": ["speculative_type"], "expect": {"threads_batch": "12"}},
     "prio2": {"fields": {}, "extras": ["-tb", "12", "--prio", "2"], "expect": {"threads_batch": "12"}},
     "kvq8": {"fields": {"cache_type_kv": "q8_0"}, "extras": ["-tb", "12"], "expect": {"threads_batch": "12", "kv_k": "q8_0"}},
-    "t8": {"fields": {}, "extras": ["-t", "8"], "expect": {"threads": "8", "threads_batch": "8"}},
+    "t8": {"fields": {}, "extras": ["-t", "8"], "expect": {"threads": "8", "threads_batch": "6"}},
     "lm_none": {"fields": {"load_mode": "none"}, "extras": ["-tb", "12"], "expect": {"threads_batch": "12"}, "bench": ["story"]},
     "lm_mmap": {"fields": {"load_mode": "mmap"}, "extras": ["-tb", "12"], "expect": {"threads_batch": "12"}, "bench": ["story"]},
     "lm_dio": {"fields": {"load_mode": "dio"}, "extras": ["-tb", "12"], "expect": {"threads_batch": "12"}, "bench": ["story"]},

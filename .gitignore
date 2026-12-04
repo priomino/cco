@@ -20,3 +20,26 @@ Thumbs.db
 # --- v1.1 build output
 build/
 *.orig
+
+# per-machine engine profiles (each PC generates its own)
+config/profiles/
+config/profile.json
+
+# approvals of per-project settings files (.cco.json) are per machine
+config/approved-projects.json
+
+# transient session logs (not part of the repo)
+session_*.txt
+
+# operational seed/queue lists - scripts populate these, not committed
+config/*.txt
+
+# optional host agent: local/user copies and overrides (not part of the repo)
+scripts/host-agent/allowlist.local.json
+scripts/host-agent/*.pid
+scripts/host-agent/*.sock
+scripts/host-agent/__pycache__/
+
+# local Claude Code settings (user-specific, holds MCP server config, keys, etc.)
+.claude/settings.local.json
+.claude/settings.json

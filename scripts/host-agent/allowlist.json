@@ -1,0 +1,58 @@
+{
+  "version": 1,
+  "description": "Example whitelist for scripts/host-agent/host_agent.py. Only commands listed here can ever be executed by Claude Code through the host agent. Edit this file to match your own host and needs.",
+  "commands": {
+    "host_info": {
+      "description": "Report basic host information (read-only).",
+      "exe": "uname",
+      "args": ["-a"],
+      "params": {}
+    },
+    "list_dir": {
+      "description": "List entries of a whitelisted directory tree.",
+      "exe": "ls",
+      "args": ["-la", "{path}"],
+      "cwd": null,
+      "params": {
+        "path": {
+          "description": "Directory to list (must be under an allowed root).",
+          "pattern": "^/((tmp|home|Users|projects|Users/[^/]+))(/[^/]+)*$",
+          "required": true
+        }
+      },
+      "timeout": 10
+    },
+    "read_file": {
+      "description": "Print the first N lines of a text file (read-only).",
+      "exe": "sed",
+      "args": ["-n", "1,{lines}p", "{path}"],
+      "params": {
+        "path": {
+          "description": "File to read.",
+          "pattern": "^/((tmp|home|Users|projects|Users/[^/]+))(/[^/]+)*\\.(txt|md|json|log|csv|py|sh|ps1|yaml|yml)$",
+          "required": true
+        },
+        "lines": {
+          "description": "Number of lines to print.",
+          "pattern": "^[1-9][0-9]{0,3}$",
+          "required": false,
+          "default": "50"
+        }
+      },
+      "timeout": 10
+    },
+    "echo_back": {
+      "description": "Echo a short string back (smoke test).",
+      "exe": "printf",
+      "args": ["%s\\n", "{text}"],
+      "params": {
+        "text": {
+          "description": "Text to echo back.",
+          "pattern": "^[A-Za-z0-9 .,_:-]{1,120}$",
+          "required": true
+        }
+      },
+      "timeout": 5
+    }
+  }
+}

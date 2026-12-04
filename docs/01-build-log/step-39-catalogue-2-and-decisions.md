@@ -1,0 +1,7 @@
+# Step 39 - Second catalogue probe and decisions (v1.1.0)
+
+**Goal:** read sizes, licences and MTP availability of newer candidates; record the owner's decisions.
+
+**Result (as reported):** Qwen3.5-4B (Apache-2.0, 4.21B parameters, 262K context): Q3_K_M 2.14 GB, IQ4_XS 2.31 GB, Q4_K_M 2.55 GB (ceilings 12.2, 11.3, 10.2 tokens/s) and an MTP variant `unsloth/Qwen3.5-4B-MTP-GGUF` (Unsloth's native `speculative_type: mtp` needs such a model); Granite 4.2 3B (Apache-2.0) Q4_K_M 2.09 GB, Q4_0 1.98 GB (12.4, 13.1); SmolLM3-3B (Apache-2.0) Q4_K_M 1.78 GB (14.6); Qwen3.5-9B (5.3 GB) and Granite 4.2 8B (5.0 GB) have ceilings near 5; the 35B-A3B mixture-of-experts models need 15 to 21 GB; `unsloth/Phi-4-mini-instruct-GGUF` carries the MIT licence tag. A newer Qwen3.8 family exists (the MTP search is dominated by 27B repositories); small sizes not yet checked.
+
+**Owner decisions (2026-10-19):** the tuner may download the first tier (Qwen3-4B-Instruct-2507, Qwen3.5-4B and its MTP variant, Granite 4.2 3B, SmolLM3-3B, Qwen3-1.7B as a quality-floor test) and gpt-oss-20b (after raising the Docker VM memory and page file, which is explained and reversible); **tested models are not left on disk**: each candidate is deleted right after its test, the winner is downloaded again when adopted.

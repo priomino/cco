@@ -1,0 +1,21 @@
+{
+  "mcpServers": {
+    "cco-host": {
+      "description": "CCO optional host agent: run whitelisted commands on the host PC from Claude Code inside the cco-engine-cpu container.",
+      "command": "npx",
+      "args": ["-y", "@modelprotocol/mcp-http-client", "--url", "http://host.docker.internal:8765/mcp"]
+    }
+  },
+  "notes": {
+    "copy_to": ".claude/settings.local.json (this file is .example; rename and edit for your machine)",
+    "url_note": "Use http://host.docker.internal:8765/mcp when Claude Code runs inside the cco-engine-cpu container. Use http://127.0.0.1:8765/mcp when Claude Code runs directly on your host.",
+    "setup": [
+      "1. Copy scripts/host-agent to a folder on your host PC.",
+      "2. Edit scripts/host-agent/allowlist.json with the commands you trust.",
+      "3. Start: python scripts/host-agent/host_agent.py --config allowlist.json --port 8765",
+      "4. Rename this file to settings.local.json and adjust the URL per the note above.",
+      "5. Ask Claude Code: 'Use echo_back on cco-host with text hello from claude'"
+    ],
+    "security": "Only commands in allowlist.json can run. Review allowlist.json before starting the agent - it is the security boundary."
+  }
+}

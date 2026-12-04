@@ -1,2 +1,0 @@
-# Candidate queue for sparse models with few active parameters (higher generation speed): "repository | file". tune-queue.ps1 -Queue config\tune-queue-sparse.txt
-unsloth/Qwen3.5-4B-GGUF | Qwen3.5-4B-Q4_K_M.gguf

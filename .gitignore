@@ -36,3 +36,6 @@ scripts/host-agent/allowlist.local.json
 scripts/host-agent/*.pid
 scripts/host-agent/*.sock
 scripts/host-agent/__pycache__/
+
+# local Claude Code settings (user-specific, holds MCP server config, keys, etc.)
+.claude/settings.local.json

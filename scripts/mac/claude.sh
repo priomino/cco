@@ -278,18 +278,20 @@ for x in "${pc_claude_args[@]:-}" "${extra[@]}"; do
   fi
 done
 
-# ---- config volume ----
-vol='cco_claude_home'
-if [[ "$pc_vol" == 'project' ]]; then
-  hex=$(echo -n "$project" | tr 'A-Z' 'a-z' | shasum -a 256 | awk '{print $1}' | cut -c1-10)
-  vol="cco_claude_p_$hex"
+# ---- config directory from host project ----
+# Claude Code config (settings, MCP servers, permissions) lives on the host
+# project folder so changes take effect immediately - no image rebuild needed.
+if [[ ! -d "$project/.claude" ]]; then
+  mkdir -p "$project/.claude"
+  echo "Created $project/.claude for Claude Code config."
 fi
+claude_cfg_mount="--mount \"type=bind,source=$project/.claude,target=/home/cco/.claude-cfg\" "
 
 # ---- dry run ----
 if [[ $dry_run -eq 1 ]]; then
   echo "PROJECT=$project"
   echo "MODE=$mode"
-  echo "CONFIG_VOLUME=$vol"
+  echo "CONFIG_VOLUME=$project/.claude"
   echo "MOUNTS=$mounts"
   echo "ENV_KEYS=${!env_map[*]}"
   echo "CONTEXT_ARG=$ctx_arg"
@@ -329,7 +331,7 @@ fi
 
 create_args="create $tty --name $name --network cco_net --workdir /workspace "
 create_args+="--mount \"type=bind,source=$project,target=/workspace\" "
-create_args+="--mount \"type=volume,source=$vol,target=/home/cco/.claude-cfg\" "
+create_args+="$claude_cfg_mount"
 create_args+="$mounts "
 create_args+="--env-file \"$env_file\" --env-file \"$mode_file\" $user_env_arg "
 create_args+="-e ANTHROPIC_BASE_URL=http://engine:8888 $ctx_arg -e CLAUDE_CONFIG_DIR=/home/cco/.claude-cfg "

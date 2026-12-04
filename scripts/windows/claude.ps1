@@ -172,17 +172,18 @@ foreach ($x in (@($pArgs) + @($extra))) {
   }
 }
 
-$vol = 'cco_claude_home'
-if ($pVol -eq 'project') {
-  $sha = [System.Security.Cryptography.SHA256]::Create()
-  $hex = ([System.BitConverter]::ToString($sha.ComputeHash([System.Text.Encoding]::UTF8.GetBytes($Project.ToLower()))) -replace '-', '').ToLower().Substring(0, 10)
-  $vol = "cco_claude_p_$hex"
+# Claude Code config (settings, MCP servers, permissions) lives on the host
+# project folder so changes take effect immediately - no image rebuild needed.
+if (-not (Test-Path -LiteralPath (Join-Path $Project '.claude') -PathType Container)) {
+  New-Item -ItemType Directory -Force -Path (Join-Path $Project '.claude') | Out-Null
+  "Created $Project\.claude for Claude Code config."
 }
+$claudeCfgMount = "--mount `"type=bind,source=$Project\.claude,target=/home/cco/.claude-cfg`" "
 
 if ($DryRun) {
   "PROJECT=$Project"
   "MODE=$Mode"
-  "CONFIG_VOLUME=$vol"
+  "CONFIG_VOLUME=$Project\.claude"
   "MOUNTS=$($mounts.Trim())"
   "ENV_KEYS=$(@($envMap.Keys) -join ',')"
   "CONTEXT_ARG=$($ctxArg.Trim())"
@@ -214,7 +215,8 @@ if ($envMap.Count) {
 }
 $createArgs = "create $tty --name $name --network cco_net --workdir /workspace " +
   "--mount `"type=bind,source=$Project,target=/workspace`" " +
-  "--mount `"type=volume,source=$vol,target=/home/cco/.claude-cfg`" " + $mounts +
+  $claudeCfgMount +
+  $mounts +
   "--env-file `"$envFile`" --env-file `"$modeFile`" " + $userEnvArg +
   "-e ANTHROPIC_BASE_URL=http://engine:8888 $ctxArg-e CLAUDE_CONFIG_DIR=/home/cco/.claude-cfg " +
   "-e ANTHROPIC_MODEL=$model -e ANTHROPIC_DEFAULT_HAIKU_MODEL=$model -e ANTHROPIC_DEFAULT_SONNET_MODEL=$model -e ANTHROPIC_DEFAULT_OPUS_MODEL=$model -e CLAUDE_CODE_SUBAGENT_MODEL=$model " +

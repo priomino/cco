@@ -31,6 +31,9 @@ config/approved-projects.json
 # transient session logs (not part of the repo)
 session_*.txt
 
+# operational seed/queue lists - scripts populate these, not committed
+config/*.txt
+
 # optional host agent: local/user copies and overrides (not part of the repo)
 scripts/host-agent/allowlist.local.json
 scripts/host-agent/*.pid

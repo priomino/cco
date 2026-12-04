@@ -146,6 +146,19 @@ function Ensure-CcoEnv {
   return $changed
 }
 
+# Creates a default operational file (tuning queue, catalog seed) when missing.
+# These files are operational state - scripts populate them, they are not committed.
+# Returns $true if anything was created.
+function Ensure-CcoSeedFile([string]$file, [string[]]$defaultLines) {
+  if (Test-Path $file) { return $false }
+  $dir = Split-Path $file -Parent
+  if (-not (Test-Path $dir)) { New-Item -ItemType Directory -Force -Path $dir | Out-Null }
+  $content = ($defaultLines -join "`n") + "`n"
+  [System.IO.File]::WriteAllText($file, $content, (New-Object System.Text.UTF8Encoding($false)))
+  Write-Host "Created $file (edit to customize)."
+  return $true
+}
+
 # Free Windows commit (physical memory plus page file not yet promised) in GiB.
 function Get-CcoFreeCommitGiB {
   $o = Get-CimInstance Win32_OperatingSystem

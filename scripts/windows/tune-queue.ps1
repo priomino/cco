@@ -7,7 +7,23 @@ $here = if ($PSScriptRoot) { $PSScriptRoot } else { 'C:\projects\claude-code-off
 . (Join-Path $here 'common.ps1')
 $u8 = New-Object System.Text.UTF8Encoding($false)
 $qf = if ($Queue) { $Queue } else { Join-Path $CcoRoot 'config\tune-queue.txt' }
-if (-not (Test-Path $qf)) { Write-Host "Queue file not found: $qf"; exit 3 }
+if (-not (Test-Path $qf)) {
+  $defaultQueue = @(
+    '# Candidate queue for tune-queue.ps1: "repository | file". One per line; each candidate is downloaded, tested and deleted again.',
+    '# MoE/MTP candidates first: few active params (3B) read less per token, the only route past the ~11 t/s dense-model ceiling.',
+    'unsloth/Qwen3-Coder-30B-A3B-Instruct-GGUF | Qwen3-Coder-30B-A3B-Instruct-UD-TQ1_0.gguf',
+    'unsloth/Qwen3-Coder-30B-A3B-Instruct-GGUF | Qwen3-Coder-30B-A3B-Instruct-UD-IQ1_M.gguf',
+    'unsloth/Qwen3.6-35B-A3B-MTP-GGUF | Qwen3.6-35B-A3B-UD-IQ1_M.gguf',
+    'unsloth/Qwen3.5-35B-A3B-GGUF | Qwen3.5-35B-A3B-UD-IQ2_XXS.gguf',
+    'empero-ai/Qwen3.8-35B-A3B-Distill-GGUF | Qwen3.8-35B-A3B-IQ2_M.gguf',
+    'unsloth/Qwen3.5-4B-GGUF | Qwen3.5-4B-Q4_K_M.gguf',
+    'ibm-granite/granite-4.2-3b-GGUF | granite-4.2-3b-Q4_K_M.gguf',
+    'unsloth/SmolLM3-3B-GGUF | SmolLM3-3B-Q4_K_M.gguf',
+    'unsloth/Qwen3-1.7B-GGUF | Qwen3-1.7B-Q4_K_M.gguf',
+    'unsloth/Qwen3-4B-Instruct-2507-GGUF | Qwen3-4B-Instruct-2507-IQ4_XS.gguf'
+  )
+  Ensure-CcoSeedFile $qf $defaultQueue
+}
 $items = @(Get-Content $qf | Where-Object { $_.Trim() -and -not $_.Trim().StartsWith('#') } | ForEach-Object {
     $p = $_ -split '\|'
     if ($p.Count -ge 2) { [pscustomobject]@{ Repo = $p[0].Trim(); File = $p[1].Trim() } }

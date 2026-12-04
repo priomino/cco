@@ -22,7 +22,21 @@ function License-Of($info) {
   if ($info.cardData -and $info.cardData.license) { return [string]$info.cardData.license }
   return '?'
 }
-if (-not (Test-Path $seedFile)) { Write-Host "Seed file not found: $seedFile"; Finish 3 }
+if (-not (Test-Path $seedFile)) {
+  $defaultSeed = @(
+    '# Candidate repositories probed by catalog-probe.ps1: "repository | active parameters in billions (empty = dense model) | note".',
+    '# catalog-probe.ps1 reads facts (licence, size, files) from Hugging Face; nothing is downloaded.',
+    '# Repository names are guesses to be verified by the probe; edit freely.',
+    'unsloth/Qwen3.5-4B-GGUF | | dense 4B, Qwen3.5 generation',
+    'unsloth/Qwen3.5-9B-GGUF | | dense 9B, Qwen3.5 generation',
+    'ibm-granite/granite-4.2-3b-GGUF | | dense 3B, IBM Granite 4.2',
+    'ibm-granite/granite-4.2-8b-GGUF | | 8B, IBM Granite 4.2',
+    'unsloth/SmolLM3-3B-GGUF | | dense 3B',
+    'unsloth/Qwen3.5-35B-A3B-GGUF | 3 | mixture of experts, large',
+    'unsloth/Qwen3.6-35B-A3B-MTP-GGUF | 3 | mixture of experts with multi-token prediction, large'
+  )
+  Ensure-CcoSeedFile $seedFile $defaultSeed
+}
 $probe = Get-Json 'https://huggingface.co/api/models/bartowski/Qwen2.5-7B-Instruct-GGUF'
 if (-not $probe) { Write-Host 'Cannot reach the Hugging Face API (internet needed).'; Finish 2 }
 

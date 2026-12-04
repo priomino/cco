@@ -1,0 +1,9 @@
+{
+  "mcpServers": {
+    "cco-host": {
+      "description": "CCO optional host agent: run whitelisted commands on the host PC from Claude Code inside the container.",
+      "command": "npx",
+      "args": ["-y", "@modelprotocol/mcp-http-client", "--url", "http://host.docker.internal:8765/mcp"]
+    }
+  }
+}

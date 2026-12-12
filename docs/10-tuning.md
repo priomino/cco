@@ -76,9 +76,9 @@ Example: the profile built from individually good settings (12 batch threads, q8
 | `tune-candidate.ps1` / `tune-candidate.sh` | Download a candidate model, API speed test, quality gate, delete unless best |
 | `tune-queue.ps1` / `tune-queue.sh` | Run the full tuning queue (`config/tune-queue.txt`, download → speed variants → gate → delete) |
 | `tune-report.ps1` / `tune-report.sh` | Show tuning results and verdict vs target |
-| `tune-profiles.ps1` | Real-task measurement per engine profile (Windows only) |
-| `profile-use.ps1` | Apply a profile to `config/profile.json` (Windows only) |
-| `test-profile.ps1` | Test a profile end to end (Windows only) |
+| `tune-profiles.ps1` / `tune-profiles.sh` | Real-task measurement per engine profile |
+| `profile-use.ps1` / `profile-use.sh` | Apply a profile to `config/profile.json` |
+| `test-profile.ps1` / `test-profile.sh` | Test a profile end to end |
 
 ### Wizard
 

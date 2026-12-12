@@ -2,7 +2,7 @@
 
 Run Anthropic's **Claude Code** command-line tool fully offline against a **local model** (Qwen2.5-7B-Instruct, served by the **Unsloth** engine), with everything in Docker, on Windows 11.
 
-**Status: v1.0.0. CPU only, Windows 11 only.** It works end to end, including with the host network switched off, but it is slow and limited. Please read "What to expect" first.
+**Status: v1.1.0. CPU only, Windows 11 only.** It works end to end, including with the host network switched off, but it is slow and limited. Please read "What to expect" first.
 
 ## What to expect
 
@@ -77,6 +77,28 @@ Set the default with `CCO_CLAUDE_MODE` in `config\.env`, or per run with `-Mode`
 
 - The Claude Code container can **read and write everything in the folder you give it**, and its Bash tool runs commands inside the container (as a non-root user, without internet access). Keep your project under version control and review what it changes.
 - The engine's API key lives inside the engine container and is passed to the Claude Code container through a temporary file that is deleted at once; it never appears in command lines or logs the scripts print. The generated engine password is stored in `config\.env`, which is git-ignored. Never commit it.
+
+## MCP host agent (optional)
+
+The MCP host agent is an optional, opt-in component that lets Claude Code (inside the isolated container) run a small, pre-approved set of commands on your Windows host — for example "list this directory" or "read this file". Claude Code never gets a shell on your host; it can only trigger commands you explicitly allow in `scripts/host-agent/allowlist.json`.
+
+It is disabled by default. Nothing runs unless you start `scripts/host-agent/host_agent.py` yourself on your Windows host.
+
+How it works:
+
+```
+Claude Code (container)
+    → mcp_http_client.py  (stdio → HTTP POST)
+    → mcp_bridge.py       (TCP proxy on :8765)
+    → host_agent.py       (Windows host, port 8765)
+    → your host PC
+```
+
+Messages travel as MCP JSON-RPC: stdin/stdout inside the container → HTTP over the Docker network → TCP bridge → host agent → your host. The bridge is needed because containers cannot reach the host's `127.0.0.1` directly.
+
+### Stream mode (long-running commands)
+
+Set `"stream": true` on any allowlist entry to run a command in stream mode: the host agent sends each stdout line as an SSE event as it's produced, followed by a final `done` event with the exit code. The demo command `stream_ping` ships in `allowlist.json` to exercise this. See [docs/09-mcp-host-agent.md](docs/09-mcp-host-agent.md) for the full setup, how to add your own commands, and the safety rules.
 
 ## Configuration, upgrades, troubleshooting
 

@@ -236,3 +236,14 @@ The `--` marker does not work in an open PowerShell session either: tokens after
 
 ## D44. Targets and what can reach them (step 53)
 The generation target (normal text) is 20 tokens per second since 2026-12-01 (it was 10); the prompt-processing target is separate and unset (`config/tune-target.json`; `tune-report.ps1` shows the verdict). Generation reads the whole model once per token, so on this machine (about 25 GB/s) a model file of 2.27 GB has a ceiling near 11 to 12 tokens per second, which every parameter variant already reaches (10.3 to 11.2); batch threads, KV cache type and n-gram speculation change prompt processing and copy-heavy output (code edits up to 15.4 tokens per second), not ordinary generation. Higher generation targets need a model that reads less per token (sparse mixture-of-experts with about 1B active parameters), multi-token speculation (MTP, draft models), or both, and each candidate still has to pass the quality gate.
+
+## D45. MCP host agent (optional host access) (step 55)
+
+The MCP host agent (`scripts/host-agent/host_agent.py`) is an optional, opt-in component that breaks container isolation in a controlled way: it lets Claude Code inside the `cco-claude` container run a small, pre-approved set of commands on the Windows host.
+
+- **Only commands listed in `scripts/host-agent/allowlist.json` can run** — no arbitrary shell. Each entry names a fixed executable + fixed argument template; callers supply only named values validated against an allow-regex.
+- **`stream` flag** (default `false`): when `true`, the host agent sends each stdout line as an SSE `stdout` event, then a final `done` event with exit code + stderr. The MCP client (`docker/claude/mcp_http_client.py`) parses `text/event-stream` responses and forwards each SSE `data:` line as a separate JSON-RPC response to Claude Code.
+- **Network bridge** (`docker/claude/mcp_bridge.py`): a raw TCP proxy (`:8765` → `host.docker.internal:8765`) inside the compose network. It is required because containers cannot reach the host's `127.0.0.1` directly; `cco_net` is `internal: true` (no internet) but can reach the host gateway.
+- **Security**: the host agent binds to `127.0.0.1` by default. The bridge is the only network intermediary between the isolated container and the host agent. Disabled by default — nothing runs unless the user starts `host_agent.py` themselves.
+
+See `docs/09-mcp-host-agent.md` for the full setup, how to add your own commands, streaming mode, and the safety rules.

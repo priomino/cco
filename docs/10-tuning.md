@@ -72,13 +72,17 @@ Example: the profile built from individually good settings (12 batch threads, q8
 
 | Script | Purpose |
 |--------|---------|
-| `tune-probe.ps1` | Run `bench_api.py` variants and report speed |
-| `tune-candidate.ps1` | Download a candidate model, API speed test, quality gate, delete unless best |
-| `tune-queue.ps1` | Run the full tuning queue |
-| `tune-report.ps1` | Show tuning results and verdict vs target |
-| `tune-profiles.ps1` | Real-task measurement per engine profile |
-| `profile-use.ps1` | Apply a profile to `config/profile.json` |
-| `test-profile.ps1` | Test a profile end to end |
+| `tune-probe.ps1` / `tune-probe.sh` | Run `bench_api.py` variants and report speed |
+| `tune-candidate.ps1` / `tune-candidate.sh` | Download a candidate model, API speed test, quality gate, delete unless best |
+| `tune-queue.ps1` / `tune-queue.sh` | Run the full tuning queue (`config/tune-queue.txt`, download → speed variants → gate → delete) |
+| `tune-report.ps1` / `tune-report.sh` | Show tuning results and verdict vs target |
+| `tune-profiles.ps1` | Real-task measurement per engine profile (Windows only) |
+| `profile-use.ps1` | Apply a profile to `config/profile.json` (Windows only) |
+| `test-profile.ps1` | Test a profile end to end (Windows only) |
+
+### Wizard
+
+The shell/PowerShell wizard (`wizard.sh` / `wizard.ps1`) has a tuning submenu (main menu option 6 "Model tuning"): show the tuning report, probe sparse/catalogue candidates, run the tuning queue, test one candidate. Non-interactive: `wizard.sh --tune` runs `tune-queue.sh` end to end (engine restarts between candidates; may take an hour or more).
 
 ## KV cache quantization vs model quantization
 

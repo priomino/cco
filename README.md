@@ -2,7 +2,7 @@
 
 Run Anthropic's **Claude Code** command-line tool fully offline against a **local model** (Qwen2.5-7B-Instruct, served by the **Unsloth** engine), with everything in Docker, on Windows 11.
 
-**Status: v1.1.0. CPU only, Windows 11 only.** It works end to end, including with the host network switched off, but it is slow and limited. Please read "What to expect" first.
+**Status: v1.1.0. CPU only.** It works end to end, including with the host network switched off, but it is slow and limited. Please read "What to expect" first.
 
 ## What to expect
 
@@ -28,34 +28,52 @@ Claude Code is the official, unmodified program, configured only through its sup
 
 ## Requirements
 
-- Windows 11 (64-bit) with WSL 2.
-- **Rancher Desktop** with the container engine set to **dockerd (moby)**. This is what the project was built and tested on. Docker Desktop with the WSL 2 backend should work but has not been tested.
+- Windows 11 (64-bit) with WSL 2, **or** macOS with Docker Desktop or Rancher Desktop.
+- **Rancher Desktop** with the container engine set to **dockerd (moby)** on Windows. This is what the project was built and tested on. Docker Desktop with the WSL 2 backend should work but has not been tested.
+- On macOS, the `scripts/mac/` shell scripts are bash equivalents of the Windows PowerShell scripts (build, install, claude entry, up/down, upgrade, rollback, uninstall, tuning, validation, tests).
 - 16 GB of RAM or more (the engine needs about 7 GiB, and the Docker VM about 15 GiB of address space; 32 GB is more comfortable), and about 15 GiB of free disk space.
 - Internet access for the installation only (about 6 GiB of downloads).
-- A normal PowerShell window or Windows Terminal. **PowerShell ISE is not supported.**
+- A normal terminal window (PowerShell or Windows Terminal on Windows; Terminal, iTerm2, or similar on macOS). **PowerShell ISE is not supported.**
 
 ## Quick start
 
 1. Download or clone this repository.
-2. Open a normal PowerShell window in the repository folder and run:
+2. Open a normal terminal in the repository folder and run:
 
-        powershell -ExecutionPolicy Bypass -File scripts\windows\install.ps1
+   **Windows:**
+   ```powershell
+   powershell -ExecutionPolicy Bypass -File scripts\windows\install.ps1
+   ```
+
+   **macOS:**
+   ```bash
+   bash scripts/mac/install.sh
+   ```
 
    It builds the two images, downloads and verifies the model, validates the configuration and runs two tests. On the reference machine it took **18.7 minutes** (engine image 4 min, Claude Code image 2 min, model download 9 min, tests 4 min). That is longer than the 10 minutes I aimed for: almost all of it is download and build time.
 3. Go to a project folder and start Claude Code:
 
-        cd C:\path\to\your\project
-        powershell -ExecutionPolicy Bypass -File C:\path\to\claude-code-offline\scripts\windows\claude.ps1
+   **Windows:**
+   ```powershell
+   cd C:\path\to\your\project
+   powershell -ExecutionPolicy Bypass -File C:\path\to\claude-code-offline\scripts\windows\claude.ps1
+   ```
 
-   `claude.ps1` starts the engine if needed, opens Claude Code on the current folder, and stops the engine when you leave Claude Code.
+   **macOS:**
+   ```bash
+   cd /path/to/your/project
+   bash /path/to/claude-code-offline/scripts/mac/claude.sh
+   ```
+
+   `claude.ps1` / `claude.sh` starts the engine if needed, opens Claude Code on the current folder, and stops the engine when you leave Claude Code.
 
 ## Daily use
 
 See [docs/02-usage.md](docs/02-usage.md). The essentials:
 
-- `claude.ps1 [-Project <folder>] [-Mode bare|lean|full] [-Prompt "<text>"] [-KeepEngine]`
-- `up.ps1` and `down.ps1` start and stop the engine by hand.
-- `validate-config.ps1` checks the setup; `upgrade.ps1` and `rollback.ps1` manage versions; `uninstall.ps1` removes everything the project created.
+- `claude.ps1 [-Project <folder>] [-Mode bare|lean|full] [-Prompt "<text>"] [-KeepEngine]` (Windows) / `claude.sh [project] [--mode bare|lean|full] [--prompt "<text>"] [--keep-engine]` (macOS)
+- `up.ps1` / `up.sh` and `down.ps1` / `down.sh` start and stop the engine by hand.
+- `validate-config.ps1` / `validate-config.sh` checks the setup; `upgrade.ps1` / `upgrade.sh` and `rollback.ps1` / `rollback.sh` manage versions; `uninstall.ps1` / `uninstall.sh` removes everything the project created.
 
 ## Modes
 
@@ -99,6 +117,8 @@ Messages travel as MCP JSON-RPC: stdin/stdout inside the container → HTTP over
 ### Stream mode (long-running commands)
 
 Set `"stream": true` on any allowlist entry to run a command in stream mode: the host agent sends each stdout line as an SSE event as it's produced, followed by a final `done` event with the exit code. The demo command `stream_ping` ships in `allowlist.json` to exercise this. See [docs/09-mcp-host-agent.md](docs/09-mcp-host-agent.md) for the full setup, how to add your own commands, and the safety rules.
+
+The MCP bridge is started automatically by `claude.ps1` (Windows) and `claude.sh` (macOS) before each Claude Code session; the host agent itself is started manually on the host (see docs/09-mcp-host-agent.md).
 
 ## Configuration, upgrades, troubleshooting
 

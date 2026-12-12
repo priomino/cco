@@ -1,7 +1,8 @@
 # Roadmap
 
 - **v1.0:** Windows 11, CPU profile working first, optional iGPU profile, tool-calling conformance gate, offline verification.
-- **Next (v1.x or v2):** macOS support through a Docker Model Runner (`dmr`) backend (Compose `models:` element, Metal via vllm-metal), added behind the existing `engine.backend` key without changing Claude Code, tests or docs structure.
+- **v1.1:** macOS support (`scripts/mac/` bash equivalents of the Windows PowerShell scripts: install, claude entry, build, up/down, upgrade, rollback, uninstall, tuning, validation, tests), MCP host agent with stream mode, KV cache tuning probes.
+- **Next:** optional iGPU profile, tool-calling conformance gate, offline verification.
 - **Later, optional:** revisit iGPU acceleration if it does not pass its gate in v1.0.
 - **iGPU acceleration (optional, later):** revisit with a Mesa build that includes `dzn` (Vulkan over Direct3D 12) or with an Intel SYCL / Level Zero build of llama.cpp; both need measurement against the CPU baseline (about 15-21 tokens/s prompt processing).
 
@@ -10,7 +11,7 @@
 2. **Several Claude Code sessions at the same time** (several projects in parallel, or several sessions on one project). Already in place: unique container names, the engine is kept running while other `cco-claude-*` containers exist, project folders are mounted independently. Constraints: the engine serves one request at a time (`--parallel 1`) with one prompt cache, so concurrent sessions queue and alternating sessions evict each other's cache (each switch can cost 1 to 3 minutes of prompt processing); `--parallel N` divides the 32,768-token context by N; two simultaneous generations share the same CPU cores and memory bandwidth; all sessions share one configuration volume (`cco_claude_home`, with history and settings). Options to evaluate: keep requests serialized and document it, `--parallel 2` with a larger context if the model and memory allow, separate configuration volumes per session.
 
 ## Status
-v1.0.0 is released (Windows 11, CPU only). Next: macOS through a Docker Model Runner backend; iGPU acceleration if a working route is found; the two parked items above.
+v1.1.0 is released. Next: optional iGPU profile.
 
 ## Target: v1.1.0 (planned 2026-10-16; branch v1.1)
 Scope, set by the owner after the v1.0.0 release:

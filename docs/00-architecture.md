@@ -32,8 +32,11 @@ Claude Code talks to the engine's `/v1/messages` directly. If the tool-calling c
 ## D6. Isolation from other workloads on the same engine
 Other containers may already run on the user's Docker engine. Everything here uses project name `cco`, `cco-` prefixes, one network (`cco_net`), a label `com.claude-code-offline.project=cco`, no host port publishing except an optional `127.0.0.1` diagnostic port, and scripts only act on labelled resources (never `system prune`).
 
-## D7. Future macOS support
-The engine sits behind a single `engine.backend` config key and a stable proxy contract, so a `dmr` backend (Docker Model Runner, Compose `models:` element, Metal via vllm-metal) can be added later without touching Claude Code, tests or the docs structure. No macOS code exists in v1.0.
+## D7. macOS support (scripts/mac/)
+
+macOS scripts live in `scripts/mac/` as bash equivalents of the Windows PowerShell scripts (`install.sh`, `claude.sh`, `build-engine.sh`, `build-claude.sh`, `up.sh`, `down.sh`, `upgrade.sh`, `rollback.sh`, `uninstall.sh`, `validate-config.sh`, `wizard.sh`, plus tuning and test scripts). They share `common.sh` and `versions.sh` helpers. `claude.sh` (v4) mirrors `claude.ps1` v4: project settings `.cco.json` with approval, extra folders, environment variables, MCP bridge startup, and the same NUL-separated args file copied into the container.
+
+The engine sits behind a single `engine.backend` config key so a Docker Model Runner backend can be added later without touching Claude Code, tests or docs structure.
 ## D8. The engine image is built by us, not pulled
 Docker Hub lists `unsloth/unsloth` at about 7.4 GB (`core`) and about 9.95 GB (`studio`/`latest`), and those images target training. Rejected for a machine with under 20 GB free. We build from `ubuntu:24.04` with Unsloth's installer in GGUF-only mode (`UNSLOTH_NO_TORCH=1`). Studio components are AGPL-3.0; we download them at build time and do not redistribute them (relevant to the repo LICENSE choice).
 

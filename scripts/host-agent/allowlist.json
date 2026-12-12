@@ -53,6 +53,20 @@
         }
       },
       "timeout": 5
+    },
+    "stream_ping": {
+      "description": "Stream ping responses line by line (demo of stream mode).",
+      "exe": "ping",
+      "args": ["-n", "5", "{host}"],
+      "stream": true,
+      "params": {
+        "host": {
+          "description": "Host to ping.",
+          "pattern": "^[A-Za-z0-9.-]{1,120}$",
+          "required": true
+        }
+      },
+      "timeout": 30
     }
   }
 }

@@ -65,6 +65,69 @@ def write_stdio_message(stdout, msg):
     out.flush()
 
 
+def forward(url, msg, stdout):
+    """Forward one MCP message to the HTTP endpoint, writing response(s) to stdout.
+
+    If the endpoint returns text/event-stream, each SSE `data:` line becomes a
+    separate JSON-RPC response. Otherwise a single response is written.
+    Notifications (no id) produce no response per the MCP spec.
+    """
+    req_id = msg.get("id")
+
+    body = {"jsonrpc": "2.0", "method": msg.get("method")}
+    if msg.get("params") is not None:
+        body["params"] = msg["params"]
+    if req_id is not None:
+        body["id"] = req_id
+
+    data = json.dumps(body).encode("utf-8")
+    req = urllib.request.Request(
+        url, data=data,
+        headers={"Content-Type": "application/json", "Accept": "text/event-stream"},
+    )
+
+    try:
+        with urllib.request.urlopen(req, timeout=30) as resp:
+            content_type = resp.headers.get("Content-Type", "")
+            if "text/event-stream" in content_type:
+                # Streamed command: SSE events, one JSON object per data: line.
+                for raw in resp:
+                    line = raw.decode("utf-8", "replace").strip()
+                    if not line or line.startswith(":"):
+                        continue
+                    if line.startswith("data: "):
+                        payload = json.loads(line[6:])
+                    elif line.startswith("data:"):
+                        payload = json.loads(line[5:])
+                    else:
+                        continue
+                    if req_id is not None:
+                        response = {
+                            "jsonrpc": "2.0",
+                            "id": req_id,
+                            "result": payload,
+                        }
+                        write_stdio_message(stdout, response)
+                    if payload.get("event") == "done":
+                        break
+                return
+            else:
+                response = json.loads(resp.read().decode("utf-8"))
+    except Exception as exc:
+        sys.stderr.write(f"mcp_http_client: upstream error: {exc}\n")
+        if req_id is None:
+            return
+        response = {
+            "jsonrpc": "2.0",
+            "id": req_id,
+            "error": {"code": -32603, "message": str(exc)},
+        }
+
+    # Notifications (no id) must produce no response per MCP spec.
+    if req_id is not None:
+        write_stdio_message(stdout, response)
+
+
 def main():
     if len(sys.argv) < 2:
         sys.stderr.write("Usage: mcp_http_client.py <url>\n")
@@ -82,36 +145,7 @@ def main():
             sys.stderr.write(f"mcp_http_client: {err}\n")
             continue
 
-        method = msg.get("method")
-        params = msg.get("params")
-        req_id = msg.get("id")
-
-        body = {"jsonrpc": "2.0", "method": method}
-        if params is not None:
-            body["params"] = params
-        if req_id is not None:
-            body["id"] = req_id
-
-        data = json.dumps(body).encode("utf-8")
-        req = urllib.request.Request(
-            url, data=data,
-            headers={"Content-Type": "application/json"},
-        )
-
-        try:
-            with urllib.request.urlopen(req, timeout=30) as resp:
-                response = json.loads(resp.read().decode("utf-8"))
-        except Exception as exc:
-            sys.stderr.write(f"mcp_http_client: upstream error: {exc}\n")
-            response = {
-                "jsonrpc": "2.0",
-                "id": req_id,
-                "error": {"code": -32603, "message": str(exc)},
-            }
-
-        # Notifications (no id) must produce no response per MCP spec.
-        if req_id is not None:
-            write_stdio_message(stdout, response)
+        forward(url, msg, stdout)
 
 
 if __name__ == "__main__":

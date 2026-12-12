@@ -44,6 +44,7 @@ your host PC
 | Host agent | `scripts/host-agent/host_agent.py` | Your Windows host | HTTP server at `/mcp`. Validates every request against `allowlist.json`, then runs the matching command. |
 | Allowlist | `scripts/host-agent/allowlist.json` | Your Windows host | The only commands Claude Code is allowed to trigger. Edit this to add your own. |
 | Test | `scripts/windows/test-mcp.ps1` (or `.sh`) | Your host | End-to-end test: verifies the bridge, then asks Claude Code to call `echo_back`. |
+|------|-------------------------------------------|-----------|----------------------------------------------------------------------------------------|
 
 **Network topology:** The engine's compose network (`cco_net`) is `internal: true` — no route to the internet. But it can reach the host gateway (`host.docker.internal`), which is how the container talks to the host agent. A second Docker network (`cco_bridge`) lets the bridge container sit on both `cco_net` and the host side.
 
@@ -104,6 +105,40 @@ Key fields:
 ### Step 3 — Restart the host agent
 
 The allowlist is read at startup, so restart `host_agent.py` after editing `allowlist.json`.
+
+## Streaming mode (long-running commands)
+
+By default a command runs buffered: the host agent waits for it to finish, then returns all of stdout/stderr plus the exit code in one JSON-RPC response. For long-running commands that can take minutes, set `"stream": true` on the allowlist entry:
+
+```json
+"tail_log": {
+  "description": "Tail a log file and stream new lines as they arrive.",
+  "exe": "powershell",
+  "args": ["-NoProfile", "-Command", "Get-Content -Path {path} -Wait -Tail 20"],
+  "stream": true,
+  "params": {
+    "path": {
+      "description": "Log file to tail.",
+      "pattern": "^/((tmp|home|Users|projects|Users/[^/]+))(/[^/]+)*\\.log$",
+      "required": true
+    }
+  },
+  "timeout": 300
+}
+```
+
+How stream mode works:
+
+1. Claude Code calls `tools/call` for a stream entry. The host agent replies with HTTP `200` and `Content-Type: text/event-stream`.
+2. The host agent starts the process and sends each stdout line as an SSE event: `event: stdout\ndata: "<line>"\n\n`.
+3. When the process exits, it sends a final `event: done\ndata: {"exit_code": N, "stderr": "..."}\n\n` and closes the connection.
+4. `mcp_http_client.py` parses the SSE stream on the container side and forwards each event as a separate JSON-RPC response to Claude Code on stdout, so Claude Code sees progress line by line instead of waiting for the end.
+
+SSE events are: `stdout` (one line of output), `stderr` (timeout or fatal errors), `done` (final exit code + captured stderr), and `error` (policy rejection before the process starts).
+
+To call a streamed command from Claude Code, you use the same `tools/call` interface as a normal command — nothing changes on the Claude Code side. The client handles the SSE framing transparently.
+
+The demo command `stream_ping` (ping a host 5 times) ships in `allowlist.json` to exercise stream mode.
 
 ### Step 4 — Tell Claude Code about it
 

@@ -29,6 +29,7 @@ import re
 import shlex
 import subprocess
 import sys
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 DEFAULT_CONFIG = os.path.join(os.path.dirname(os.path.abspath(__file__)), "allowlist.json")
@@ -67,6 +68,7 @@ def load_config(path):
             raise PolicyError(f"command '{name}' 'args' must be a list")
         entry.setdefault("cwd", None)
         entry.setdefault("timeout", 30)
+        entry.setdefault("stream", False)
         entry.setdefault("description", "")
         # Pre-compile parameter validation regexes
         params = entry.get("params", {})
@@ -115,6 +117,78 @@ def build_argv(entry, values):
     for tmpl in entry["args"]:
         argv.append(render_template(tmpl, values))
     return argv
+
+
+def run_streamed(entry, values, send_event):
+    """Run a streamed command, sending each stdout line as an SSE event.
+
+    send_event is called once per stdout line, then once with a "done" event
+    carrying {"exit_code": ..., "stderr": ...}. Returns the exit code.
+    Raises PolicyError on validation/exec problems.
+    """
+    import threading
+
+    argv = build_argv(entry, values)
+    timeout = int(entry.get("timeout", 30))
+    try:
+        proc = subprocess.Popen(
+            argv,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            cwd=entry.get("cwd"),
+            env=SAFE_ENV,
+        )
+    except FileNotFoundError:
+        raise PolicyError(f"executable not found: {entry['exe']}")
+
+    lines = []
+    stderr_chunks = []
+    done = threading.Event()
+
+    def read_stream(stream, sink):
+        try:
+            for line in stream:
+                sink.append(line.rstrip("\n"))
+        except Exception:
+            pass
+        finally:
+            done.set()
+
+    stdout_thread = threading.Thread(target=read_stream, args=(proc.stdout, lines), daemon=True)
+    stderr_thread = threading.Thread(target=read_stream, args=(proc.stderr, stderr_chunks), daemon=True)
+    stdout_thread.start()
+    stderr_thread.start()
+
+    exit_code = None
+    deadline = time.monotonic() + timeout
+    try:
+        while True:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                proc.kill()
+                send_event("stderr", f"command timed out after {timeout}s")
+                break
+            # Flush any lines we have read so far.
+            while lines:
+                send_event("stdout", lines.pop(0))
+            if proc.poll() is not None and not lines and not stdout_thread.is_alive():
+                break
+            stdout_thread.join(timeout=0.2)
+
+        # Drain any remaining stdout/stderr after process exit.
+        stdout_thread.join(timeout=5)
+        stderr_thread.join(timeout=5)
+        while lines:
+            send_event("stdout", lines.pop(0))
+        try:
+            exit_code = proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            exit_code = proc.wait()
+    finally:
+        send_event("done", {"exit_code": exit_code, "stderr": "".join(stderr_chunks)})
+    return exit_code
 
 
 def validate_values(entry, provided):
@@ -212,6 +286,26 @@ class Handler(BaseHTTPRequestHandler):
                     raise PolicyError(f"unknown or disallowed command: {name!r}")
                 entry = self.server.config["commands"][name]
                 values = validate_values(entry, arguments)
+
+                if entry.get("stream"):
+                    # Streamed command: send SSE events (stdout lines + done) over
+                    # the HTTP response as they are produced.
+                    self.send_response(200)
+                    self.send_header("Content-Type", "text/event-stream")
+                    self.send_header("Cache-Control", "no-cache")
+                    self.end_headers()
+
+                    def send_event(kind, payload):
+                        data = json.dumps(payload)
+                        self.wfile.write(f"event: {kind}\ndata: {data}\n\n".encode("utf-8"))
+                        self.wfile.flush()
+
+                    try:
+                        run_streamed(entry, values, send_event)
+                    except PolicyError as e:
+                        send_event("error", str(e))
+                    return
+
                 argv = build_argv(entry, values)
                 try:
                     proc = subprocess.run(

@@ -18,7 +18,7 @@ An honest list, with the numbers that were measured on the reference machine (In
 
 ## Platform and operation
 - Windows bind mounts appear inside the container as `drwxrwxrwx root root`: permissions are not preserved or enforced, file operations on them are slower than on container volumes, and Windows (CRLF) line endings can make multi-line edits fail to match.
-- All scripts must be run from a normal PowerShell window or Windows Terminal; PowerShell ISE is not supported.
+- All scripts must be run from a normal terminal (PowerShell or Windows Terminal on Windows; Terminal, iTerm2, or similar on macOS); PowerShell ISE is not supported.
 - Memory: loading the model needs about 9 GiB of Windows commit; with little headroom the Windows docker client can crash (see troubleshooting). The Docker VM keeps its memory for a while after the engine stops.
 - Free disk space on the host fluctuates for reasons unrelated to this project (13 to 28 GiB free was observed within a day). Docker's disk image does not shrink by itself, and every engine or Claude Code build leaves a snapshot image for rollback (about 2 GB per engine version); remove old ones, see docs/04-upgrading.md.
 

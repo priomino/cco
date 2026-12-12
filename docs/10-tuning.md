@@ -1,0 +1,94 @@
+# Tuning system - KV cache quantization, speculation, and engine profiles
+
+The tuning system measures engine settings against a real task and picks the best-performing combination. It lives in `tests/tuning/` and is driven from `scripts/windows/tune-*.ps1`.
+
+## Tuning variants (tests/tuning/bench_api.py)
+
+`bench_api.py` loads the model through Unsloth's `/api/inference/load` API with a variant, then runs a story prompt and a code-rewrite (copy) prompt, reporting prompt-processing and generation tokens per second. Every load sends explicit values for all fields it controls — Unsloth keeps the previous load's extra arguments when a load omits them.
+
+Run inside the engine container:
+
+```powershell
+# inside the container: python - <variant> [<variant> ...]
+```
+
+### Variants
+
+| Variant | What it tests | Expected log value |
+|---------|---------------|--------------------|
+| `base` | f16 KV, 6 threads, defaults | `kv_k: f16` |
+| `tb12` | 12 batch threads | `threads_batch: 12` |
+| `tb12_ub1024` | 12 batch threads + 1024 micro-batch | `threads_batch: 12, n_ubatch: 1024` |
+| `tb12_ub256` | 12 batch threads + 256 micro-batch | `threads_batch: 12, n_ubatch: 256` |
+| `ngram_simple` / `ngram_map_k` / `ngram_mod` | n-gram speculation | `threads_batch: 12` |
+| `prio2` | priority 2 | `threads_batch: 12` |
+| `kvq8` | Q8_0 KV cache | `kv_k: q8_0` |
+| `kvq4_0` | Q4_0 KV cache | `kv_k: q4_0` |
+| `kvq4_1` | Q4_1 KV cache | `kv_k: q4_1` |
+| `kvq5_0` | Q5_0 KV cache | `kv_k: q5_0` |
+| `kvq5_1` | Q5_1 KV cache | `kv_k: q5_1` |
+| `kviq4_nl` | IQ4_NL KV cache | `kv_k: iq4_nl` |
+| `t8` | 8 threads | `threads: 8` |
+| `lm_none` / `lm_mmap` / `lm_dio` | load mode (story only) | `threads_batch: 12` |
+| `kv8_ctx16` | Q8_0 KV + 16K context | `kv_k: q8_0` |
+| `ctx16` | 16K context | `threads_batch: 12` |
+| `draft05_n4/n8/n16` | draft-simple speculation, Qwen2.5-0.5B, n-max 4/8/16 | `threads_batch: 12` |
+| `draft05_mod` | draft-simple + ngram-mod speculation | `threads_batch: 12` |
+| `draft03_n3_q3` / `draft03_n4_q3` | Qwen2.5-0.5B Q3, n-max 3/4 | `threads_batch: 12` |
+
+Each variant checks that the expected values appear in the llama-server log (`CHECK_OK` / `CHECK_MISMATCH`), measures prompt and generation t/s, and reports VM memory.
+
+## Tuning target (config/tune-target.json)
+
+```json
+{
+  "generation_tps": 10,
+  "prompt_tps": null,
+  "note": "Target generation speed in tokens per second (normal text). Retargeted from 15 to 10 after tuning showed no gate-passing candidate reaches 15 t/s on this CPU; best passing is Qwen3-4B-Instruct-2507 IQ4_XS at 10.7 t/s."
+}
+```
+
+`tune-report.ps1 v2` compares each candidate against the target and prints a verdict. The prompt-processing target is separate and unset.
+
+## Engine profiles
+
+Shipped profiles in `config/profiles/*.json` were rewritten from real-task measurements:
+
+| Profile | KV cache | Context | Threads | Notes |
+|---------|----------|---------|---------|-------|
+| `fast-4b-32k` | f16 | 32K | 12 batch threads | Real-task winner: 47 s (vs 53 s defaults, 87-95 s for 7B) |
+| `fast-4b-16k` | q8_0 | 16K | 12 batch threads | Low memory: ~5.2 GiB engine process at 16K context |
+| `default-7b` | f16 | 32K | 6 threads | Shipped default |
+
+The q8_0 KV cache and n-gram speculation are **not** part of the default: they cost about 5 s and 1.5 s on the real file-creation task and are kept as options (low memory, code-edit-heavy use). Memory is a separate budget: the default profile needs an engine process of about 8.3 GiB at 32K context for the 4B model.
+
+## Real-task measurement (tune-profiles.ps1)
+
+Micro-benchmarks nominate settings; the real task approves them. `tune-profiles.ps1` measures the real task per profile (same model, two runs each) and records the table in `build/tuning/profiles.jsonl`. The tuner's selection must use this confirmation step and treat memory as a separate budget.
+
+Example: the profile built from individually good settings (12 batch threads, q8_0 KV cache, n-gram speculation) made the bare file-creation task **26% slower** (68 s against 54 s) because q8_0 KV costs prompt-processing speed (about 19% at 32K context), speculation adds overhead, and the task is dominated by prompt processing.
+
+## Tuning pipeline scripts
+
+| Script | Purpose |
+|--------|---------|
+| `tune-probe.ps1` | Run `bench_api.py` variants and report speed |
+| `tune-candidate.ps1` | Download a candidate model, API speed test, quality gate, delete unless best |
+| `tune-queue.ps1` | Run the full tuning queue |
+| `tune-report.ps1` | Show tuning results and verdict vs target |
+| `tune-profiles.ps1` | Real-task measurement per engine profile |
+| `profile-use.ps1` | Apply a profile to `config/profile.json` |
+| `test-profile.ps1` | Test a profile end to end |
+
+## KV cache quantization vs model quantization
+
+Two different things:
+
+- **Model weight quantization** (e.g. IQ4_XS): how the model file is quantized on disk. Fixed per model.
+- **KV cache quantization** (f16, q8_0, q4_0, q4_1, q5_0, q5_1, iq4_nl): how the KV cache is quantized at runtime. Set per profile via `cache_type_kv` and `-tb`.
+
+The model in use is Qwen3-4B-Instruct-2507 IQ4_XS (IQ4_XS weight quant). The KV cache defaults to f16. Q4 KV was **never measured** before v1.1 — the `kvq4_0`, `kvq4_1`, `kvq5_0`, `kvq5_1`, `kviq4_nl` variants were added in v1.1 to probe it.
+
+## Results
+
+All results go to `build/tuning/results.jsonl` and `build/tuning/profiles.jsonl`. The best gate-passing candidate on the reference machine: Qwen3-4B-Instruct-2507 IQ4_XS at 10.7 t/s (meets the 10 t/s target).

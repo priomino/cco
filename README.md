@@ -126,7 +126,10 @@ The MCP bridge is started automatically by `claude.ps1` (Windows) and `claude.sh
 - [docs/04-upgrading.md](docs/04-upgrading.md): upgrades with gate tests, rollback, model swap.
 - [docs/05-troubleshooting.md](docs/05-troubleshooting.md): problems that were actually met while building this, with causes and fixes.
 - [docs/06-known-limitations.md](docs/06-known-limitations.md): the honest list, including performance numbers.
-- [docs/00-architecture.md](docs/00-architecture.md): every design decision with the alternatives rejected; [docs/01-build-log/](docs/01-build-log/) records how it was built, step by step; [docs/07-roadmap.md](docs/07-roadmap.md) lists what comes next (macOS through Docker Model Runner, iGPU, and two parked questions).
+- [docs/08-claude-parameters.md](docs/08-claude-parameters.md): Claude Code flags and per-project settings (`.cco.json`).
+- [docs/09-mcp-host-agent.md](docs/09-mcp-host-agent.md): optional MCP host agent, stream mode, how to add your own command.
+- [docs/10-tuning.md](docs/10-tuning.md): KV cache quantization probes, engine profiles, tuning target.
+- [docs/00-architecture.md](docs/00-architecture.md): every design decision with the alternatives rejected; [docs/01-build-log/](docs/01-build-log/) records how it was built, step by step; [docs/07-roadmap.md](docs/07-roadmap.md) lists what comes next.
 
 ## Not affiliated
 

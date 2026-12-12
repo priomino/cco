@@ -56,3 +56,11 @@ The model is stored in the Docker volume `cco_models` (mounted at `/models`). Do
 | `CCO_ENGINE_PROFILE` | `.env` | `cpu` | `cpu` (`igpu` is not available in v1.0) | Engine variant to build and run. |
 | `CCO_ENGINE_TEMPERATURE` | `.env` | `0.7` | 0 to 2 | Sampling temperature pinned on the engine for requests that omit it (`unsloth run --temperature`). |
 | `CCO_DIAG_PORT` | `.env` | `18400` | port number | Reserved for a future host-access option; not used in v1.0. |
+
+## Engine profiles
+
+| Item | Where | Effect |
+|---|---|---|
+| `config/profiles/*.json` | repository | Shipped profiles: `fast-4b-32k`, `fast-4b-16k`, `default-7b`. Fields: `model.repo`, `model.file`, `context`, `parallel`, `load` (Unsloth load fields), `extra_args` (llama.cpp options). |
+| `config/profile.json` | local, git-ignored | The active profile; written by `profile-use.ps1`; removed by `profile-use.ps1 -Clear`. |
+| `CCO_NO_PROFILE=1` | environment | Skip applying the profile for this run. |

@@ -1,0 +1,5 @@
+{
+  "generation_tps": 10,
+  "prompt_tps": null,
+  "note": "Target generation speed in tokens per second (normal text). The prompt-processing target is separate and not set yet. Retargeted from 15 to 10 after tuning showed no gate-passing candidate reaches 15 t/s on this CPU; best passing is Qwen3-4B-Instruct-2507 IQ4_XS at 10.7 t/s."
+}

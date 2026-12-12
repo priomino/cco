@@ -1,0 +1,10 @@
+# Step 33 - Unsloth's load request schema and extra-argument handling (v1.1.0, phase A)
+
+**Goal:** find the real set of native Unsloth model-loading parameters and how llama.cpp options that Unsloth does not expose can be passed.
+
+**What was done:** `scripts/windows/inspect-unsloth-api.ps1` parsed Unsloth's Python code (AST, no import) in a throwaway container and printed the load request model, the definitions in `llama_server_args.py`, the places that name the extras, the load routes and how `unsloth run` loads a model.
+
+**Result (as reported, exit 0):**
+- `POST /api/inference/load` takes a `LoadRequest` with 49 fields. CPU/GGUF-relevant: `model_path`, `gguf_variant`, `max_seq_length`, `cache_type_kv`, `n_parallel` (1 to 64), `n_batch`, `n_ubatch`, `load_mode`, `ctx_checkpoints` (0 to 256), `cache_ram` (MiB), `speculative_type`, `spec_draft_n_max` (1 to 16), `spec_draft_cache_type`, `disable_vision`, `chat_template_override`, `reasoning_budget` and its message, `force_reload`, `alongside`. GPU or engine only: `gpu_ids`, `gpu_memory_mode`, `gpu_layers`, `tensor_parallel`, `tensor_split`, `n_cpu_moe`, `engine`, `engine_parallelism`, `engine_precision`, `cpu_fallback`, `audio_device`. MLX only: `mlx_kv_quant`, `mlx_kv_bits`, `mlx_int8_prefill`, `spec_draft_model`. Not for GGUF: `load_in_4bit`, `is_lora`, `trust_remote_code`, `approved_remote_code_fingerprint`.
+- `llama_extra_args` (list of strings forwarded verbatim to llama-server): at most 256 tokens and 32 KB (24 KB on Windows); flags Unsloth manages are rejected; extras that shadow a structured field (context, cache, speculative, template, split) are stripped when the field is used; memory-placement environment variables are scrubbed when a toggle owns them.
+- Routes: `/load`, `/unload`, `/status`, `/load-progress`; a flag catalog response exists (`flags`, `managed`, `switch_flags`, `max_bytes`, `windows_command_budget`, `default_parallel_slots`, `parallel_slots_clamped`, `probe_ok`). Unsloth's default slot count is 4 (`PARALLEL_DEFAULT`); `unsloth run` posts to `/api/inference/load` itself (`unsloth_cli/commands/start.py`).

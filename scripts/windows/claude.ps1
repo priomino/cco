@@ -151,11 +151,16 @@ foreach ($d in $dirs) {
 # ---------------- Claude Code arguments ----------------
 $ca = New-Object System.Collections.ArrayList
 if ($Prompt) { [void]$ca.Add('-p'); [void]$ca.Add($Prompt) }
-if ($Mode -eq 'lean') { [void]$ca.Add('--tools'); [void]$ca.Add('Bash,Read,Edit,Write') }
+# Load MCP settings from the project .claude folder (mounted at /home/cco/.claude-cfg).
+# Claude Code reads MCP config from .claude.json at project root (user scope, auto-approved).
+$mcpConfigFile = Join-Path $Project '.claude.json'
+if (Test-Path -LiteralPath $mcpConfigFile -PathType Leaf) {
+  [void]$ca.Add('--mcp-config'); [void]$ca.Add('/workspace/.claude.json')
+}
 $appendText = (($modeAppend + ' ' + $pAppend)).Trim()
 if ($appendText) { [void]$ca.Add('--append-system-prompt'); [void]$ca.Add($appendText) }
 foreach ($x in $claudeDirArgs) { [void]$ca.Add($x) }
-if ($Prompt) { foreach ($x in '--permission-mode', 'acceptEdits', '--max-turns', '12', '--allowedTools', 'Read', 'Edit', 'Write', 'Bash') { [void]$ca.Add($x) } }
+if ($Prompt) { foreach ($x in '--permission-mode', 'acceptEdits', '--max-turns', '12') { [void]$ca.Add($x) } }
 foreach ($x in $pArgs) { [void]$ca.Add($x) }
 foreach ($x in $extra) { [void]$ca.Add($x) }
 
@@ -204,6 +209,21 @@ if (-not $key) { 'Could not read the engine API key.'; exit 1 }
 if ($Prompt) { "Running non-interactively (mode $Mode)." }
 else { "Starting Claude Code (mode $Mode). The first message of a session needs $firstMsg of prompt processing when the engine was just started; later ones reuse the cache." }
 
+# Start the MCP bridge (on cco_net + cco_bridge) so Claude Code inside cco_net
+# can reach the host agent on the Windows host via http://mcp-bridge:8765/mcp.
+$bridge = 'cco-mcp-bridge'
+# Ensure the cco_bridge network exists (created by compose up; may be missing if
+# the engine was started outside of up.ps1).
+$net = Run-Docker "network ls --filter name=cco_bridge --format {{.Name}}" 20 $null 2
+if ($net.Text.Trim() -ne 'cco_bridge') { Run-Docker 'network create cco_bridge' 30 $null 2 | Out-Null }
+$existing = (Run-Docker "ps -aq --filter name=^${bridge}$" 20 $null 2).Text.Trim()
+if ($existing) { Run-Docker "rm -f $existing" 30 $null 2 | Out-Null }
+$r = Run-Docker "create -it --name $bridge --network cco_net --network cco_bridge --network-alias mcp-bridge --add-host host.docker.internal:host-gateway ${img}:cli python3 /home/cco/.local/bin/mcp_bridge.py --listen :8765 --upstream host.docker.internal:8765" 30 $null 2
+if ($r.Exit -ne 0) { "Could not create the MCP bridge container:`n$($r.Text)"; exit 1 }
+$r = Run-Docker "start $bridge" 30 $null 2
+if ($r.Exit -ne 0) { "Could not start the MCP bridge container:`n$($r.Text)"; exit 1 }
+"MCP bridge started on cco_net."
+
 $name = 'cco-claude-' + ([guid]::NewGuid().ToString('N').Substring(0, 8))
 $tty = if ($Prompt) { '' } else { '-it' }
 $userEnvArg = ''
@@ -213,12 +233,17 @@ if ($envMap.Count) {
   [System.IO.File]::WriteAllText($uef, ((@($envMap.Keys | ForEach-Object { "$_=$($envMap[$_])" }) -join "`n") + "`n"), $u8)
   $userEnvArg = "--env-file `"$uef`" "
 }
+$claudeJsonMount = if (Test-Path -LiteralPath (Join-Path $Project '.claude.json') -PathType Leaf) {
+  "--mount `"type=bind,source=$($Project)\.claude.json,target=/workspace/.claude.json`" "
+} else { '' }
 $createArgs = "create $tty --name $name --network cco_net --workdir /workspace " +
   "--mount `"type=bind,source=$Project,target=/workspace`" " +
   $claudeCfgMount +
   $mounts +
+  $claudeJsonMount +
+  "--add-host host.docker.internal:host-gateway " +
   "--env-file `"$envFile`" --env-file `"$modeFile`" " + $userEnvArg +
-  "-e ANTHROPIC_BASE_URL=http://engine:8888 $ctxArg-e CLAUDE_CONFIG_DIR=/home/cco/.claude-cfg " +
+  "-e ANTHROPIC_BASE_URL=http://engine:8888 $ctxArg " +
   "-e ANTHROPIC_MODEL=$model -e ANTHROPIC_DEFAULT_HAIKU_MODEL=$model -e ANTHROPIC_DEFAULT_SONNET_MODEL=$model -e ANTHROPIC_DEFAULT_OPUS_MODEL=$model -e CLAUDE_CODE_SUBAGENT_MODEL=$model " +
   "--label com.claude-code-offline.project=cco ${img}:cli cco-claude-entry"
 $r = Run-Docker $createArgs 60 $null 2

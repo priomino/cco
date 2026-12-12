@@ -257,7 +257,7 @@ ca=()
 if [[ "$mode" == 'lean' ]]; then ca+=(--tools Bash,Read,Edit,Write); fi
 if [[ -n "$append_text" ]]; then ca+=(--append-system-prompt "$append_text"); fi
 for x in "${claude_dir_args[@]}"; do ca+=("$x"); done
-[[ -n "$prompt" ]] && ca+=(--permission-mode acceptEdits --max-turns 12 --allowedTools Read,Edit,Write,Bash)
+[[ -n "$prompt" ]] && ca+=(--permission-mode acceptEdits --max-turns 12)
 for x in $pc_claude_args; do ca+=("$x"); done
 for x in "${extra[@]}"; do ca+=("$x"); done
 
@@ -317,6 +317,20 @@ if [[ -n "$prompt" ]]; then echo "Running non-interactively (mode $mode)."
 else echo "Starting Claude Code (mode $mode). The first message of a session needs $first_msg of prompt processing when the engine was just started; later ones reuse the cache."
 fi
 
+# Start the MCP bridge (on cco_net + cco_bridge) so Claude Code inside cco_net
+# can reach the host agent on the Windows host via http://mcp-bridge:8765/mcp.
+bridge='cco-mcp-bridge'
+existing=$(docker ps -aq --filter "name=^${bridge}$" 2>/dev/null)
+if [[ -n "$existing" ]]; then docker rm -f "$existing" >/dev/null 2>&1; fi
+if ! docker create -it --name "$bridge" --network cco_net --network cco_bridge --add-host host.docker.internal:host-gateway "${img}:cli" \
+  python3 /home/cco/.local/bin/mcp_bridge.py --listen :8765 --upstream host.docker.internal:8765 >/dev/null 2>&1; then
+  echo "Could not create the MCP bridge container."; exit 1
+fi
+if ! docker start "$bridge" >/dev/null 2>&1; then
+  echo "Could not start the MCP bridge container."; exit 1
+fi
+echo "MCP bridge started on cco_net."
+
 name="cco-claude-$(openssl rand -hex 4)"
 tty=''
 [[ -z "$prompt" ]] && tty='-it'
@@ -333,9 +347,12 @@ create_args="create $tty --name $name --network cco_net --workdir /workspace "
 create_args+="--mount \"type=bind,source=$project,target=/workspace\" "
 create_args+="$claude_cfg_mount"
 create_args+="$mounts "
+create_args+="--mount \"type=bind,source=$project/.claude.json,target=/workspace/.claude.json\" "
+create_args+="--add-host host.docker.internal:host-gateway "
 create_args+="--env-file \"$env_file\" --env-file \"$mode_file\" $user_env_arg "
-create_args+="-e ANTHROPIC_BASE_URL=http://engine:8888 $ctx_arg -e CLAUDE_CONFIG_DIR=/home/cco/.claude-cfg "
+create_args+="-e ANTHROPIC_BASE_URL=http://engine:8888 $ctx_arg "
 create_args+="-e ANTHROPIC_MODEL=$model -e ANTHROPIC_DEFAULT_HAIKU_MODEL=$model -e ANTHROPIC_DEFAULT_SONNET_MODEL=$model -e ANTHROPIC_DEFAULT_OPUS_MODEL=$model -e CLAUDE_CODE_SUBAGENT_MODEL=$model "
+create_args+="--mcp-config /workspace/.claude.json "
 create_args+="--label com.claude-code-offline.project=cco ${img}:cli cco-claude-entry"
 
 if ! docker $create_args >/dev/null 2>&1; then

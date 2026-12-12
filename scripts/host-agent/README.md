@@ -101,9 +101,7 @@ python scripts/host-agent/host_agent.py --config scripts/host-agent/allowlist.js
 python3 scripts/host-agent/host_agent.py --config scripts/host-agent/allowlist.json --port 8765
 ```
 
-By default it binds to `127.0.0.1`. If your container cannot reach
-`host.docker.internal`, bind to the host's LAN IP instead and pass that IP to
-Claude Code.
+By default it binds to `0.0.0.0` so the container can reach it via `host.docker.internal`.
 
 ### 4. Wire Claude Code to it
 
@@ -114,8 +112,8 @@ Give Claude Code an MCP client config pointing at the agent. Example
 {
   "mcpServers": {
     "cco-host": {
-      "command": "npx",
-      "args": ["-y", "@modelprotocol/mcp-http-client", "--url", "http://host.docker.internal:8765/mcp"]
+      "command": "python3",
+      "args": ["/home/cco/.local/bin/mcp_http_client.py", "http://mcp-bridge:8765/mcp"]
     }
   }
 }
@@ -140,8 +138,9 @@ startup (or a small wrapper script) — it is intentionally **not** part of
 - **Treat the agent like sudo.** Anyone who can reach `host.docker.internal:<port>`
   from the container can run every command in `allowlist.json`. Only add
   commands you are comfortable with Claude Code invoking.
-- The agent binds to `127.0.0.1` by default. Do not bind to `0.0.0.0` unless
-  you understand the exposure.
+- The agent binds to `0.0.0.0` by default so the container can reach it via
+  `host.docker.internal`. If you prefer to limit exposure, pass `--bind 127.0.0.1`
+  (then the container cannot reach it) or bind to your host's gateway/LAN IP.
 - `allowlist.json` is the security boundary. Review it before running.
 - Commands run under the user account that started the agent — no privilege
   escalation is performed by the agent itself.

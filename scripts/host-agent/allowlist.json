@@ -43,8 +43,8 @@
     },
     "echo_back": {
       "description": "Echo a short string back (smoke test).",
-      "exe": "printf",
-      "args": ["%s\\n", "{text}"],
+      "exe": "cmd.exe",
+      "args": ["/c", "echo", "{text}"],
       "params": {
         "text": {
           "description": "Text to echo back.",

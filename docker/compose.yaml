@@ -54,10 +54,46 @@ services:
       cco_net:
         aliases: [engine]
 
+  # Optional bridge: lets Claude Code (on internal cco_net) reach the host agent
+  # running on the Windows host. The bridge sits on both cco_net (internal) and
+  # cco_bridge (regular, reaches host.docker.internal). Not started by default;
+  # enable with --profile mcp.
+  mcp-bridge:
+    image: ${CCO_CLAUDE_IMAGE:-cco-claude}:cli
+    container_name: cco-mcp-bridge
+    profiles: ["mcp"]
+    restart: "no"
+    labels:
+      com.claude-code-offline.project: cco
+      com.claude-code-offline.component: mcp-bridge
+    environment:
+      PATH: /home/cco/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+    command:
+      - python3
+      - /home/cco/.local/bin/mcp_bridge.py
+      - --listen
+      - :8765
+      - --upstream
+      - host.docker.internal:8765
+    networks:
+      cco_net:
+        aliases: [mcp-bridge]
+      cco_bridge:
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+
 networks:
   cco_net:
     name: cco_net
     internal: true   # no route to the internet: the stack must work offline
+    labels:
+      com.claude-code-offline.project: cco
+
+  # Regular (non-internal) bridge so the mcp-bridge can reach host.docker.internal
+  # (the Windows host). No internet route is added; it only reaches the host gateway.
+  cco_bridge:
+    name: cco_bridge
+    internal: false
     labels:
       com.claude-code-offline.project: cco
 

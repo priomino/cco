@@ -33,7 +33,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 DEFAULT_CONFIG = os.path.join(os.path.dirname(os.path.abspath(__file__)), "allowlist.json")
 DEFAULT_PORT = 8765
-DEFAULT_BIND = "127.0.0.1"
+DEFAULT_BIND = "0.0.0.0"
 
 SAFE_ENV = {
     "PATH": os.environ.get("PATH", ""),

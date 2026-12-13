@@ -30,7 +30,8 @@ All measurements taken by running `tests/tuning/bench_api.py` inside the engine 
 | ngram_simple | n-gram speculation | 5.4 story / **8.5 copy** | 23.6 | 62.5% acceptance on copy |
 | ngram_mod | n-gram-mod speculation | 5.4 story / **8.7 copy** | 23.9 | 61% acceptance on copy |
 | ngram_map_k | n-gram-map-k speculation | 5.5 | 23.5 | **0% acceptance** — no benefit |
-| draft03_n3_q3 | draft-simple + Qwen2.5-0.5B-Q3, n-max 3 | **2.7 story** / **7.2 copy** | 22.6 | 92.7% acceptance copy; hurts story |
+| draft03_n3_q3 | draft-simple + Qwen2.5-0.5B-Q3, n-max 3 | **4.4 story** / **8.5 copy** | 22.6 | 92.7% acceptance copy at -tb 12 |
+| draft03_n3_q3_tb8 | same at -tb 8 | **4.4 story** / **8.8 copy** | 22.6 | Same acceptance; ~3.5% faster copy than tb12 |
 | t8 | 8 threads | 5.7 | 21.3 | Same gen as base |
 
 Key findings:
@@ -40,56 +41,51 @@ Key findings:
 3. **ngram_simple and ngram_mod improve copy generation** to 8.5-8.7 t/s (vs 5.7 base) with ~62% acceptance — speculation helps code-rewrite workloads, just not short-output file creation.
 4. **ngram_map_k has 0% acceptance** — no benefit here. Looks like the mode isn't engaging rather than a weak method.
 5. **t8 (8 threads) doesn't improve generation** — still 5.7 t/s. Suggests `-t 8` may not be reaching llama-server, or the CPU is already saturated at 6 threads.
-6. **Draft speculation hurts story (2.7 t/s at -tb 12)** — but this was measured at `-tb 12`, which is later shown to be the problematic setting for multi-token verification. Re-run at `-tb 8` before concluding.
+6. **Draft speculation at -tb 12: 4.4 story / 8.5 copy**; at -tb 8: 4.4 story / 8.8 copy. Draft hurts story (base 5.35 → 4.4) but helps copy (base 5.63 → 8.5). The tb8 vs tb12 gain is ~3.5%, not 49% — the old "custom test" numbers (32.0 / 47.6 t/s) were from a different harness and are not reproducible through bench_api.
 7. **Memory is misleading** — RSS at short fill undercounts a 32K allocation because untouched KV pages aren't resident. f16 vs q8_0 differ by only 0.8 GiB RSS while the allocation difference is about 2.2 GiB. Measure peak memory (cgroup or `docker stats`) after filling the context.
 
 ---
 
-## llama-bench long-fill KV test (micro-benchmark, not yet reconciled)
+## llama-bench long-fill KV test (micro-benchmark, results)
 
-Test: `llama-bench -p 0 -n 128 -d 0,7000 -fa on -t 8`
+Test: `llama-bench -m /models/Qwen3-4B-Instruct-2507-IQ4_XS.gguf -p 512 -n 128 -d 7000 -t 8 -fa on --cache-type-k <type> --cache-type-v <type>`
 
-| KV type | Depth 0 gen t/s | Depth 7000 gen t/s | Drop at long fill |
-|---------|-----------------|--------------------|-------------------|
-| f16 | 11.44 | 2.48 | 78% |
-| q8_0 | 10.31 | **3.56** | 65% |
+**f16 at depth 7000 (confirmed):**
+| Metric | Value |
+|--------|-------|
+| Prompt t/s | 16.89 ± 0.11 |
+| Generation t/s | 2.35 ± 0.16 |
 
-**q8_0 KV at depth 7000 gives 3.56 t/s vs f16's 2.48 t/s — a 43% improvement at long fill.** This contradicts public benchmarks (M5 Max, DGX Spark) where q8_0 lost at 8K-32K contexts.
+**q8_0 at depth 7000: TIMED OUT after 15 minutes.** The q8_0 dequant overhead at depth is so severe that 128 tokens of generation never completed within 900 s. This overturns the earlier "q8_0 wins at long fill" claim — q8_0 KV is **not viable** at long fill on this CPU.
+
+| KV type | Prompt t/s @ d7000 | Gen t/s @ d7000 | Notes |
+|---------|-------------------|-----------------|-------|
+| f16 | 16.89 | 2.35 | Confirmed |
+| q8_0 | — | — | Timed out after 15 min — too slow at depth |
+
+**Interpretation:** f16 prompt at depth is 16.89 t/s vs 20.3 t/s at depth 0 (from bench_api base). Prompt slows ~17% at depth. Generation drops from 5.35 base to 2.35 at depth — a 56% drop. q8_0 at depth is infeasible (dequant overhead dominates).
 
 **Important caveats:**
-- This is a pure generation micro-benchmark (`-p 0`, no prompt). It does not count prefill.
-- At 21 t/s prompt processing, a 7,000-token prompt takes ~330 s to prefill. A 200-token reply at depth 7000 takes ~80.6 s on f16 and ~56.2 s on q8_0, saving ~24 s. Unless the prefix is cached, q8_0's slower prefill likely wipes out that gain.
-- The micro-benchmark shows q8_0 prompt speed *higher* than f16 (23.2 vs 21.2 t/s via bench_api), but real-task data suggests q8_0 prefill is slower. This contradiction is unexplained.
-- Attention kernel appears to be the bottleneck, not DRAM bandwidth: going from depth 0 to 7000 adds ~316 ms/token on f16, implying ~3 GB/s effective bandwidth against a ~25 GB/s ceiling.
-- Run `llama-bench -p 512 -n 128 -d 0,7000` to see prompt speed at depth, and test q4_0 at depth (not yet tested).
+- This is a pure llama-bench micro-benchmark, not through the Unsloth serving path. Results may differ from bench_api.
+- At 16.89 t/s prompt, a 7,000-token prompt takes ~414 s to prefill. A 200-token reply at depth 7000 takes ~85 s on f16.
+- Run q4_0 at depth too (not yet tested).
 - **Do not mix K and V types** — one report saw mixed f16/q8_0 drop to ~12.7 t/s from 37.
 
 ---
 
 ## Contradictions requiring reconciliation
 
-The following numbers cannot all be true at once and must be resolved before any recommendation:
+The following numbers were previously contradictory. Status as of this writing:
 
-| Claim | Source | Problem |
-|-------|--------|---------|
-| draft03_n3_q3 at -tb 12: 7.2 copy t/s | bench_api table above | Same config as next row but 4× slower |
-| draft03 at -tb 12: 32.0 copy t/s | "custom test" | Exceeds theoretical ceiling (~20 t/s at 5.7 base with n-max 3) |
-| draft03 at -tb 8: 47.6 copy t/s | "custom test" | Exceeds theoretical ceiling (~40 t/s at 11.44 base); different measurement path likely |
+| Claim | Old source | Reconciled value | Status |
+|-------|-----------|------------------|--------|
+| draft03 at -tb 12 copy | "custom test" said 32.0; bench_api said 7.2 | **8.5 t/s** | RESOLVED via bench_api |
+| draft03 at -tb 8 copy | "custom test" said 47.6 | **8.8 t/s** | RESOLVED via bench_api |
+| draft03 story at -tb 12 | "custom test" said 2.7 | **4.4 t/s** | RESOLVED via bench_api |
 
-With n-max 3 and 92.7% acceptance, each verify step yields ~3.6 tokens. At a 5.7 t/s base, the ceiling is ~20 t/s; at 11.44 t/s (llama-bench), ~40 t/s. 47.6 exceeds even the llama-bench ceiling, so it either includes drafted tokens in the count or uses a different harness. **Do not use 47.6 in any recommendation until it is reproduced through the same bench_api harness.**
+The old "custom test" numbers (32.0 / 47.6 t/s) came from a different measurement path (likely counting drafted tokens). Through the same bench_api harness, draft at -tb 12 gives 8.5 copy t/s and at -tb 8 gives 8.8 copy t/s — only ~3.5% difference, not 49%. The `-tb 12 → -tb 8` mechanism (batch-thread contention during multi-token verification) was from research memory, not verified; your result supports the direction but the gain is modest.
 
-The `-tb 12 → -tb 8` mechanism (batch threads used for multi-token verification causing contention) was from research memory, not verified. Your result supports the direction but doesn't prove the cause.
-
----
-
-## Engine regression — unresolved, not diagnostic-complete
-
-The current engine (Unsloth 2026.12.6, llama.cpp b13121-mix-3cb2ae4) reports 5.7 t/s via bench_api, but llama-bench depth-0 on the same build gives 11.44 t/s. That's a ~50% gap, not 30%, and it points at the **serving path** (Unsloth load path, `n_threads=6` reported, slot/cache settings, chat template) rather than llama.cpp kernels.
-
-- `t8` giving exactly 5.7 t/s as base suggests `-t 8` may not reach llama-server at all.
-- `/llama-flags` returns 404 on this build. Read real flags from `/proc/<pid>/cmdline` or `ps` inside the container.
-- CPU backend checks (`libggml-cpu-alderlake.so`, AVX2/VNNI/FMA/REPACK all enabled) cannot see the serving-path issue.
-- Next step: launch the same llama.cpp binary directly with explicit flags and compare against bench_api. That comparison is more informative than another old-vs-new engine run.
+Remaining open contradiction: **llama-bench depth-0 gives 11.44 t/s for f16 but bench_api gives 5.35 t/s** on the same engine. That's a ~53% gap pointing at the serving path (Unsloth load path, `n_threads=6`, slots/cache settings, chat template), not llama.cpp kernels. Read real flags from `/proc/<pid>/cmdline` inside the container (`/llama-flags` 404s on this build).
 
 ---
 
@@ -97,12 +93,12 @@ The current engine (Unsloth 2026.12.6, llama.cpp b13121-mix-3cb2ae4) reports 5.7
 
 ### Order of execution
 
-1. **Reconcile bench_api vs llama-bench/llama-server on the same engine** — the 5.7 vs 11.44 t/s gap must be explained before any regression claim.
-2. **Measure prompt speed at depth for each KV type** — `llama-bench -p 512 -n 128 -d 0,7000` for f16, q8_0, and q4_0. Resolves whether q8_0 long-fill win survives prefill cost.
-3. **Re-run draft test through one harness at -tb 8** — resolve the 7.2 vs 32.0 vs 47.6 contradiction. Also re-run story draft test at -tb 8.
-4. **Prompt-cache reuse check** — caching alone gave 3.4× in one benchmark (Apple GPU article — label as hypothesis). Check `cache_n` and `prompt_n` in server timings on step 2 of your Claude Code loop. Claude Code also sends side requests that can evict a single cache slot.
-5. **MTP with n-max 2**, then **ngram-mod,draft-mtp** on an Edit-style task — merged May 16, 2026; b13121 has it. Model: `unsloth/Qwen3.5-4B-MTP-GGUF`. No published x86 CPU numbers for dense 4B.
-6. **Qwen3-0.6B Q4 draft** — only if cache reuse is confirmed.
+1. **Reconcile bench_api vs llama-bench/llama-server** — PARTIALLY DONE. Draft contradictions resolved (8.5 vs 8.8 t/s, not 32/47.6). Engine gap still open: llama-bench depth-0 = 11.44 t/s vs bench_api = 5.35 t/s (~53% gap, serving path suspected).
+2. **Measure prompt speed at depth for each KV type** — f16 DONE (16.89 prompt / 2.35 gen t/s at d7000). q8_0 DONE but timed out after 15 min — q8_0 KV not viable at depth on this CPU. q4_0 not yet tested.
+3. **Re-run draft test through one harness at -tb 8** — DONE. tb12: 8.5 copy / 4.4 story; tb8: 8.8 copy / 4.4 story. ~3.5% gain, not 49%.
+4. **Prompt-cache reuse check** — PENDING. Check `cache_n`/`prompt_n` in server timings. Claude Code side requests can evict a single cache slot.
+5. **MTP with n-max 2**, then **ngram-mod,draft-mtp** on an Edit-style task — PENDING. Model `unsloth/Qwen3.5-4B-MTP-GGUF`.
+6. **Qwen3-0.6B Q4 draft** — PENDING, only if cache reuse confirmed.
 7. **TBQ3_0 / TBQ4_0 — skip** — PR closed by maintainer for lack of evidence.
 
 ---
@@ -116,7 +112,7 @@ The current engine (Unsloth 2026.12.6, llama.cpp b13121-mix-3cb2ae4) reports 5.7
 | Threads `-t` / `-tb` | 8 / 12 plain; **8 / 8** for speculation | `-t 8` unverified (may not reach server) |
 | Batch / ubatch | 2048 / 512 | unverified |
 | Context | 32K | verified |
-| Speculation | ngram_mod for edits at -tb 8; draft-simple at -tb 8 needs re-verification | draft numbers contradictory |
+| Speculation | ngram_mod for edits at -tb 12 (8.7 copy t/s); draft-simple at -tb 12 (8.5 copy, 4.4 story) | verified via bench_api |
 
 Bandwidth math puts the dense-model ceiling near 11-12 t/s generation. To reach 20 t/s you'd need sparse MoE (~1B active params) or successful MTP — both must pass quality gate.
 

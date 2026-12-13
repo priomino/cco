@@ -48,31 +48,52 @@ Key findings:
 
 ## What's still unverified / next steps
 
-### Highest priority: fix the 30% engine regression
-The current engine (Unsloth 2026.12.6, llama.cpp b13121-mix-3cb2ae4) is ~30% slower across all KV types vs the old engine (2026.10.5). Before more tuning:
-- Diff `/llama-flags` and the startup `system_info` line between old and new engine builds
-- Confirm AVX2, FMA, AVX_VNNI and repack are enabled (i7-1265U has no AVX-512 or AMX)
-- Confirm the image isn't a generic x86-64 build; compare `--fit on` behavior between builds
-- Re-run both on a quiet host — contention already caused a 3× slowdown in our measurements
+### Order of execution (from fresh research)
 
-### MTP (not yet tested)
-- Merged into llama.cpp May 16, 2026, so b13121 has it
-- Invocation: `--spec-type draft-mtp --spec-draft-n-max 2` or `3`
-- Needs model with MTP head: `unsloth/Qwen3.5-4B-MTP-GGUF` (not downloaded yet)
-- Qwen3-4B-Instruct-2507 has no MTP head
-- Qwen3.5 hybrid layers can't drop rejected tokens — checkpoint restore after each rejection is a real cost
-- Optimistically ~1.5-1.7× on base of 8.4-9.5 t/s → lands near 13-15 t/s (estimate)
+1. **Engine regression diagnostic** — affects every other number, so do this first.
+2. **`llama-bench -d`** f16 vs q8_0 long-fill test — quick, closes the KV question.
+3. **Prompt-cache reuse check** — caching alone gave 3.4× in one benchmark, far more than any speculation setting.
+4. **MTP with n-max 2**, then **ngram-mod,draft-mtp** on an Edit-style task.
+5. **Qwen3-0.6B Q4 draft** — only if cache reuse is confirmed.
 
-### Draft speculation at -tb 8 (just confirmed)
-- Qwen2.5-0.5B-Q3_K_M draft at n-max 3: **47.6 t/s** at tb8 vs **32.0 t/s** at tb12 on copy workload
-- Worth testing with Qwen3-0.6B draft (same family as target model)
+### 1. Fix the 30% engine regression (do this first)
+The current engine (Unsloth 2026.12.6, llama.cpp b13121-mix-3cb2ae4) is ~30% slower across all KV types vs the old engine (2026.10.5). No changelog entry ties a CPU slowdown to 2026.12.6. Unsloth ships prebuilt "mix" llama.cpp releases; the `3cb2ae4` hash identifies the patch set. Check these, in order:
 
-### N-gram (just confirmed for copy workloads)
-- ngram_simple: 8.5 t/s copy, ngram_mod: 8.7 t/s copy (vs 5.7 base)
-- Use for Edit-heavy sessions, not file creation (short output, long prefill)
+- **Which CPU backend loaded.** The server log prints a line like "loaded CPU backend from …/libggml-cpu-x64.so". Dynamic builds also ship `ggml-cpu-haswell`. If the new engine loads generic `x64` instead of haswell/alderlake, you lose AVX2. Run `grep -o 'avx[^ ]*' /proc/cpuinfo | sort -u` inside the container too — the Rancher VM may mask flags.
+- **The archive type.** CUDA archives run on CPU when no CUDA device is found; each archive's BUILD_INFO.txt names its libraries. Confirm both engines use the plain CPU archive.
+- **Default thread count.** `--threads -1` (default) reportedly slows llama-server by 50%. Compare actual `-t` and `-tb` in `/llama-flags` output of both engines — a changed default is the cheapest explanation for a uniform 30%.
+- **The `system_info` line.** You want AVX2, FMA, AVX_VNNI and REPACK all = 1 in both logs. Also diff `--fit` and `--cache-ram` behavior.
+- **Re-run both engines back to back on a quiet host** with identical flags, so contention isn't mixed into the comparison.
 
-### Long-fill KV test (not covered)
-- Q4/q8 KV at 7K+ token prompt — measure generation t/s after long fill. This is the only scenario where quantized KV could win on CPU.
+### 2. `llama-bench -d` long-fill KV test (quick, closes the KV question)
+Research expects quantized KV to lose generation at 32K and below (no public data point shows it winning):
+- M5 Max: 84.2 f16 vs 79.2 q8_0 at 8K; 72.6 vs 67.8 at 32K
+- DGX Spark: q4_0 3.4% slower at 8K, 18.5% slower at 32K
+- CPU at 256-token context: q8_0/q4_0 essentially tied with f16 (~15.6 vs 15.7 t/s)
+
+Use `llama-bench -p 0 -n 128 -d 0,7000 -fa 1 -t 8`, run once with f16 KV and once with q8_0 KV for both K and V. **Never mix K and V types** — one report saw mixed f16/q8_0 drop to ~12.7 t/s from 37.
+
+### 3. Prompt-cache reuse check (critical)
+Caching alone gave 3.4× in one benchmark — far more than any speculation setting. Check `cache_n` and `prompt_n` in the server timings on step 2 of your Claude Code loop to confirm the cache is being reused. Without cache reuse, speculation loses because the draft has to prefill the prompt too.
+
+### 4. MTP on b13121 (not yet tested)
+- Merged May 16, 2026; b13121 has it
+- Invocation: `--spec-type draft-mtp --spec-draft-n-max 2` (start at 2, not 6 — n-max 2 best on iGPU sweep, gains fall off by 4 to 6)
+- Model: `unsloth/Qwen3.5-4B-MTP-GGUF` is real; card lists UD-Q4_K_XL. Community requants exist (~Q4_0, ~2.6 GB — bigger than your 2.27 GB model, so bandwidth ceiling is lower ~9 t/s)
+- Combine with n-gram via comma-separated: `--spec-type ngram-mod,draft-mtp`. Repeating the flag is deprecated.
+- One user got 40 → 68 t/s generating, 254 t/s on a follow-up edit prompt (your Edit workload)
+- Caution: prompt processing typically takes 10-50% hit with MTP, plus a slow first request. Your task is ~74% prefill. Judge on end-to-end real-task time, not gen t/s alone. Use `--no-mmproj` to skip vision (MTP memory not accounted by `--fit`).
+- Rollback cost: upstream fixed recurrent-state save/restore with partial rollback before merge, so the old checkpoint-restore concern likely no longer applies as written.
+- No published x86 CPU numbers for dense 4B — treat as hypothesis, real-task test decides.
+
+### 5. Draft model Qwen3-0.6B Q4 (only if cache reuse confirmed)
+- Same family instinct is right; November llama.cpp benchmark used Qwen3-8B Q4_K_M with Qwen3-0.6B Q8_0 draft: 1.72× on code, 1.65× on JSON, 1.41× on tool calls, but 0.94× on long agent steps without prompt cache. With cache, same steps ran 1.10× faster.
+- Break-even acceptance near 0.43; k=4 best for mixed traffic.
+- Use a **lighter draft quant than Q8_0** (Q4 roughly halves draft weight-read cost). Q8 draft is ~0.64 GB — each draft token reads draft weights too.
+- Flags: `-md <draft.gguf> -ngld … --spec-draft-n-max 4 --spec-type draft-simple`. Flag names changed across builds; run `llama-server --help | grep -iE 'draft|thread'` and set draft threads to 8 only if `-td` exists for b13121.
+
+### 6. TBQ3_0 / TBQ4_0 — skip it
+PR closed by a maintainer for lack of evidence justifying the cost. PR's own CPU table has tbq4_0 generating at ~8.3 t/s vs 15.7 for f16 (~half speed). Confirm with `-ctk tbq4_0` only if you want to be thorough.
 
 ---
 
@@ -85,6 +106,6 @@ The current engine (Unsloth 2026.12.6, llama.cpp b13121-mix-3cb2ae4) is ~30% slo
 | Threads `-t` / `-tb` | 8 / 12 plain; **8 / 8** for speculation |
 | Batch / ubatch | 2048 / 512 |
 | Context | 32K |
-| Speculation | draft-simple + Qwen2.5-0.5B-Q3 at -tb 8 for code; ngram_mod for edits |
+| Speculation | draft-simple + Qwen2.5-0.5B-Q3 at -tb 8 for code; ngram_mod for edits; MTP + ngram-mod on Edit-style task |
 
 Bandwidth math puts the dense-model ceiling near 11-12 t/s generation. To reach 20 t/s you'd need sparse MoE (~1B active params) or successful MTP — both must pass quality gate.

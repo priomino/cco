@@ -43,6 +43,7 @@ Key findings:
 6. **Draft speculation helps copy (7.2 t/s at tb12) but hurts story generation (2.7 t/s)** — workload-dependent.
 7. **t8 (8 threads) doesn't improve generation** — still 5.7 t/s.
 8. **Memory:** q4_0 ≈ 4.9 GiB RSS vs q8_0 ≈ 5.4 GiB vs f16 ≈ 6.2 GiB at 32K.
+9. **llama-bench long-fill at depth 7000:** q8_0 KV (3.56 t/s) beats f16 KV (2.48 t/s) by 43%. Quantized KV wins at long fill on CPU despite losing at short contexts.
 
 ---
 
@@ -50,30 +51,36 @@ Key findings:
 
 ### Order of execution (from fresh research)
 
-1. **Engine regression diagnostic** — affects every other number, so do this first.
-2. **`llama-bench -d`** f16 vs q8_0 long-fill test — quick, closes the KV question.
+1. ~~**Engine regression diagnostic**~~ — done; no obvious flag-level cause found, needs back-to-back engine comparison.
+2. ~~**`llama-bench -d`** f16 vs q8_0 long-fill test~~ — verified: q8_0 wins at depth 7000 (3.56 vs 2.48 t/s).
 3. **Prompt-cache reuse check** — caching alone gave 3.4× in one benchmark, far more than any speculation setting.
 4. **MTP with n-max 2**, then **ngram-mod,draft-mtp** on an Edit-style task.
 5. **Qwen3-0.6B Q4 draft** — only if cache reuse is confirmed.
 
-### 1. Fix the 30% engine regression (do this first)
-The current engine (Unsloth 2026.12.6, llama.cpp b13121-mix-3cb2ae4) is ~30% slower across all KV types vs the old engine (2026.10.5). No changelog entry ties a CPU slowdown to 2026.12.6. Unsloth ships prebuilt "mix" llama.cpp releases; the `3cb2ae4` hash identifies the patch set. Check these, in order:
+### 1. Engine regression diagnostic — done
+The current engine (Unsloth 2026.12.6, llama.cpp b13121-mix-3cb2ae4) is ~30% slower across all KV types vs the old engine (2026.10.5). Diagnostics run on the current engine:
 
-- **Which CPU backend loaded.** The server log prints a line like "loaded CPU backend from …/libggml-cpu-x64.so". Dynamic builds also ship `ggml-cpu-haswell`. If the new engine loads generic `x64` instead of haswell/alderlake, you lose AVX2. Run `grep -o 'avx[^ ]*' /proc/cpuinfo | sort -u` inside the container too — the Rancher VM may mask flags.
-- **The archive type.** CUDA archives run on CPU when no CUDA device is found; each archive's BUILD_INFO.txt names its libraries. Confirm both engines use the plain CPU archive.
-- **Default thread count.** `--threads -1` (default) reportedly slows llama-server by 50%. Compare actual `-t` and `-tb` in `/llama-flags` output of both engines — a changed default is the cheapest explanation for a uniform 30%.
-- **The `system_info` line.** You want AVX2, FMA, AVX_VNNI and REPACK all = 1 in both logs. Also diff `--fit` and `--cache-ram` behavior.
-- **Re-run both engines back to back on a quiet host** with identical flags, so contention isn't mixed into the comparison.
+- CPU backend: `libggml-cpu-alderlake.so` loaded (correct SIMD path, not generic x64)
+- `system_info`: n_threads=6, n_threads_batch=6/12; AVX2=1, AVX_VNNI=1, FMA=1, REPACK=1 — all enabled
+- `--fit on` works fine, memory fits
+- `/llama-flags` endpoint doesn't exist in this build
 
-### 2. `llama-bench -d` long-fill KV test (quick, closes the KV question)
-Research expects quantized KV to lose generation at 32K and below (no public data point shows it winning):
-- M5 Max: 84.2 f16 vs 79.2 q8_0 at 8K; 72.6 vs 67.8 at 32K
-- DGX Spark: q4_0 3.4% slower at 8K, 18.5% slower at 32K
-- CPU at 256-token context: q8_0/q4_0 essentially tied with f16 (~15.6 vs 15.7 t/s)
+No obvious cause found from flags alone. Next step: re-run both engines (2026.10.5 and 2026.12.6) back to back on a quiet host with identical flags to isolate contention from build changes.
 
-Use `llama-bench -p 0 -n 128 -d 0,7000 -fa 1 -t 8`, run once with f16 KV and once with q8_0 KV for both K and V. **Never mix K and V types** — one report saw mixed f16/q8_0 drop to ~12.7 t/s from 37.
+### 2. `llama-bench -d` long-fill KV test — verified: q8_0 WINS at long fill
 
-### 3. Prompt-cache reuse check (critical)
+Contrary to the earlier research assumption, quantized KV does win at long context on CPU. Verified with `llama-bench -p 0 -n 128 -d 0,7000 -fa on -t 8`:
+
+| KV type | Depth 0 gen t/s | Depth 7000 gen t/s | Drop at long fill |
+|---------|-----------------|--------------------|-------------------|
+| f16 | 11.44 | 2.48 | 78% |
+| q8_0 | 10.31 | **3.56** | 65% |
+
+**q8_0 KV at depth 7000 gives 3.56 t/s vs f16's 2.48 t/s — a 43% improvement at long fill.** This is the only scenario where quantized KV wins on CPU. The earlier public benchmarks (M5 Max, DGX Spark) showed q8_0 losing at 8K-32K, but our CPU test at depth 7000 shows the opposite: q8_0's lower memory bandwidth cost outweighs its dequant overhead once the KV cache is large enough that memory bandwidth dominates.
+
+**Never mix K and V types** — one report saw mixed f16/q8_0 drop to ~12.7 t/s from 37.
+
+### 3. Prompt-cache reuse check (pending)
 Caching alone gave 3.4× in one benchmark — far more than any speculation setting. Check `cache_n` and `prompt_n` in the server timings on step 2 of your Claude Code loop to confirm the cache is being reused. Without cache reuse, speculation loses because the draft has to prefill the prompt too.
 
 ### 4. MTP on b13121 (not yet tested)
@@ -91,6 +98,9 @@ Caching alone gave 3.4× in one benchmark — far more than any speculation sett
 - Break-even acceptance near 0.43; k=4 best for mixed traffic.
 - Use a **lighter draft quant than Q8_0** (Q4 roughly halves draft weight-read cost). Q8 draft is ~0.64 GB — each draft token reads draft weights too.
 - Flags: `-md <draft.gguf> -ngld … --spec-draft-n-max 4 --spec-type draft-simple`. Flag names changed across builds; run `llama-server --help | grep -iE 'draft|thread'` and set draft threads to 8 only if `-td` exists for b13121.
+
+### 6. TBQ3_0 / TBQ4_0 — skip it
+PR closed by a maintainer for lack of evidence justifying the cost. PR's own CPU table has tbq4_0 generating at ~8.3 t/s vs 15.7 for f16 (~half speed). Confirm with `-ctk tbq4_0` only if you want to be thorough.
 
 ### 6. TBQ3_0 / TBQ4_0 — skip it
 PR closed by a maintainer for lack of evidence justifying the cost. PR's own CPU table has tbq4_0 generating at ~8.3 t/s vs 15.7 for f16 (~half speed). Confirm with `-ctk tbq4_0` only if you want to be thorough.

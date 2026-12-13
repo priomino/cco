@@ -18,7 +18,7 @@ Prompt processing: ~18-21 t/s. Generation: ~4-6 t/s (about 2 t/s after a 7,000-t
 
 `tests/tuning/bench_api.py` loads the model through Unsloth's `/api/inference/load` API with a variant, then runs a story prompt and a code-rewrite (copy) prompt, reporting prompt-processing and generation tokens per second.
 
-Variants tested and their measured results (from our real-task runs):
+Variants tested:
 
 | Variant | What it tests | Measured result |
 |---------|---------------|-----------------|
@@ -45,78 +45,78 @@ Variants tested and their measured results (from our real-task runs):
 Key measured facts:
 
 1. **Using all 12 threads collapses generation to under 1 token/s.** Best CPU setting was 8 threads with flash attention (~21 prompt / 6 generation t/s).
-2. **q8_0 KV cache made the bare file-creation task 26% slower** (68 s vs 54 s) — q8_0 KV costs prompt-processing speed (~19% at 32K context), speculation adds overhead, and the task is dominated by prompt processing (a first request of 1,144 tokens takes 35-40 s of 54 s).
+2. **q8_0 KV cache made the bare file-creation task 26% slower** (68 s vs 54 s) — q8_0 KV costs prompt-processing speed (~19% at 32K context); the task is dominated by prompt processing (a first request of 1,144 tokens takes 35-40 s of 54 s).
 3. **Real-task winner for Qwen3-4B-Instruct-2507 IQ4_XS:** 12 batch threads with an f16 KV cache (47 s against 53 s with defaults, 87-95 s for 7B).
 4. **Memory budget:** default profile needs ~8.3 GiB engine process at 32K context for the 4B model; low-memory profile `fast-4b-16k` (q8_0 KV, 16K context) about 5.2 GiB.
-5. **kviq4_nl failed both runs (-1 s)** — IQ4_NL KV cache did not work.
+5. **kviq4_nl failed both runs (-1 s)** — IQ4_NL KV cache did not load.
 6. **q4_0 real-task: 73.5 s; q4_1: 81 s — both slower than f16 baseline (50.5 s).**
 7. **Fresh engine rebuild (Unsloth 2026.12.6, llama.cpp b13121-mix-3cb2ae4) is ~30% slower across all KV types vs old engine** — relative ordering preserved, f16 still default.
 8. Generation reads the whole model once per token, so on ~25 GB/s memory bandwidth, a 2.27 GB model has a ceiling near 11-12 t/s — every parameter variant already reaches 10.3-11.2 t/s.
 
 ---
 
-## What we want to know (questions for the internet-connected model)
+## Research findings (answered by internet-connected model research)
 
-### KV cache quantization
-1. **Is Q4 KV cache quantization (q4_0, q4_1, iq4_nl) production-ready in llama.cpp/Unsloth as of late 2026?** Our measurements show q4_0 (73.5 s) and q4_1 (81 s) are both slower than f16 (50.5 s) on real tasks, and kviq4_nl failed entirely. Is this expected, or are we using it wrong?
-2. **What is the correct llama.cpp invocation for Q4 KV cache?** We pass `cache_type_kv: "q4_0"` via Unsloth's `/api/inference/load` with `-tb 12` extra args. Is `cache_type_kv` the right field name? Are there additional fields needed (e.g. `cache_type_kv` vs separate KV type fields)?
-3. **Does Q4 KV cache actually help on CPU?** The theory is it reduces memory bandwidth for KV cache, but our measurements show it's slower. Is there a specific model size or context length where Q4 KV wins on CPU?
-4. **What is the difference between `cache_type_kv` (KV cache quant) and model weight quant (IQ4_XS)?** We understand these are different, but want confirmation of how they interact — does a Q4 KV cache with an IQ4_XS model make sense?
+### 1. Q4 KV cache quantization — hurts on CPU at 32K, it's a capacity tool not a speed tool
 
-### N-gram speculation
-5. **Is n-gram speculation (ngram-simple, ngram-map-k, ngram-mod) worthwhile on CPU for code-editing workloads?** Our measurements show it adds overhead and slows the real task. Is there a workload where it helps?
-6. **What are optimal n-gram parameters (n-max, n-gram scale) for CPU-only inference?** We tested draft models Qwen2.5-0.5B with n-max 3/4/8/16; results were not compelling.
+- Public benchmarks agree: quantized KV is 13-17% slower; q4_0 slightly slower than q8_0 (more unpacking/dequant per step).
+- q8_0 costs under 5% at all context lengths in some sweeps; q4_0 becomes dramatically slower in prompt processing at 64K.
+- Our task is **prefill-dominated** (~1.1K tokens first request), so dequant cost lands exactly where we spend time — explaining q8_0 at -19% and q4 being worse.
+- **One case not yet covered:** generation t/s after a 7K-token prompt, f16 vs q8_0. By arithmetic, Qwen3-4B f16 KV is ~147 KB/token; a 7K context means ~1 GB read per generated token vs ~2.1 GB of weights. At long fill, KV reads cut generation speed — this is the only scenario where q8/q4 could win on CPU.
+- Memory math: q8_0 ≈ 0.53× f16, q4_0 ≈ 0.28× f16. At 32K: q4_0 ≈ 5.1 GiB engine RSS vs 6.4 for q8_0 vs 8.3-8.5 for f16. q4_0/q4_1 runs may include a cold first run — repeat twice before ruling out.
+- **Field names:** `cache_type_kv` is the right Unsloth field. Check `/api/inference/llama-flags` (or engine log) that `-ctk` and `-ctv` actually reached llama-server. For differing K/V quant (e.g. K q8_0, V q4_0), use `LLAMA_ARG_CACHE_TYPE_K/V` env vars — managed flags are rejected in extras.
+- **Weights (IQ4_XS) and KV quant are independent.** Combining them is valid but quality loss compounds.
+- **kviq4_nl:** a -1 s result is a load failure, not a slow run. Read the engine log for the real error. A newer proposal adds CPU-only TBQ3_0/TBQ4_0 KV types with CPU flash-attention support, benchmarked on Qwen3.5-4B — check release notes to see if merged in your build.
 
-### Multi-token speculation (MTP) / draft models
-7. **What is the current state of MTP (multi-token prediction) / draft model speculation in llama.cpp as of late 2026?** We tested draft-simple with Qwen2.5-0.5B draft models. Is there a better draft model choice for Qwen3-4B-Instruct?
-8. **What is the optimal draft-to-target ratio?** We tested n-max 3/4/8/16; is there a formula or rule of thumb?
-9. **Does MTP help CPU-only inference, or is it GPU-bound?** Our CPU measurements didn't show clear wins.
+### 2. Speculation
 
-### KV cache type + context length interactions
-10. **Does KV cache quantization (q4/q5/q8) become beneficial at larger context lengths (16K-32K)?** We tested `kv8_ctx16` (Q8_0 KV + 16K context). Does the memory savings of Q4 KV outweigh the compute cost at 32K context?
-11. **What is the memory/performance trade-off of q4_0 vs f16 KV at 32K context?** f16 needs ~8.3 GiB at 32K; how much does q4_0 save, and at what speed cost?
+**MTP is the new thing.** Merged into llama.cpp May 16, 2026, so b13121 has it. Invocation: `--spec-type draft-mtp --spec-draft-n-max 2` or `3`. Needs a model with an MTP head: candidate is `unsloth/Qwen3.5-4B-MTP-GGUF`. Qwen3-4B-Instruct-2507 has none.
 
-### General LLM speed boosts on CPU
-12. **What CPU-specific llama.cpp optimizations should we be using in late 2026?** (AVX-512, AMX, ARM NEON, etc.) Our CPU is Intel i7-1265U — are there specific compile flags or runtime flags?
-13. **Is flash attention available and beneficial on CPU for this workload?** We measured 8 threads with flash attention as best (~21/6 t/s). Should flash attention always be on?
-14. **What about speculative decoding with a tiny draft model (e.g. 0.5B or 1.5B)?** We tried Qwen2.5-0.5B; is there a better size or architecture?
-15. **Are there llama.cpp/unSloth features released in 2026 that we're missing?** (New KV types, new speculation methods, new memory layouts, etc.)
+Cautions:
+- One report found MTP slower than baseline at every draft length on Apple Metal.
+- Qwen3.5's hybrid layers can't drop rejected tokens from state, so the server restores a checkpoint after each rejection — a real cost.
+- Optimistically, with 70% acceptance and n-max 2: ~1.5-1.7× on base of 8.4-9.5 t/s → lands near 13-15 t/s (estimate), not 20.
+
+**Likely reason speculation lost:** llama.cpp uses batch thread count for any decode with more than one token. Verification batches of 2-4 tokens then run at `-tb 12`, same contention that collapses generation. **Try `-tb 8` (equal to `-t`) for every speculation test.** For a draft model, also set draft threads (`-td`) explicitly.
+
+**Draft model:** use Qwen3-0.6B (same family as target), not Qwen2.5-0.5B. Rough formula: speedup ≈ [(1−αⁿ⁺¹)/(1−α)] / (1 + n·c), where α is per-token acceptance rate, n is n-max, c is draft cost over target cost (~0.17 for 0.6B draft). Predicts a win at α≥0.6 and n of 3-4. Our 1.4-2.3 t/s results look like a configuration problem (threads), not an inherent loss.
+
+**N-gram:** treat as workload-specific. Micro-benchmarks showed code-rewrite generation 15.4 vs 10.3 t/s with no prose penalty on 4B models. The real-task test showed nothing because bare file creation has short output and long prefill. **Enable n-gram for Edit-heavy sessions, not file creation.** Can combine with MTP (marked experimental, aimed at non-CUDA systems). Multiple `--spec-type` flags are deprecated — use comma-separated values.
+
+### 3. Highest priority: fix the 30% engine regression
+
+Fix this before any further tuning — it dwarfs every parameter effect. Diff `/llama-flags` and the startup `system_info` line between old and new engines. Check for AVX2, FMA, AVX_VNNI and repack enabled. i7-1265U has no AVX-512 or AMX — don't chase those. Confirm the image isn't a generic x86-64 build; compare `--fit on` behavior between builds. Re-run both on a quiet host — contention already caused a 3× slowdown in our measurements.
+
+### 4. Suggested parameters for i7-1265U
+
+| Setting | Value |
+|---------|-------|
+| Model | Qwen3-4B-Instruct-2507 IQ4_XS |
+| KV / flash attn | f16 / on (keep) |
+| Threads `-t` / `-tb` | 8 / 12 for plain runs; **8 / 8** for any speculation test |
+| Batch / ubatch | 2048 / 512 (1024 no gain, 256 worse) |
+| Context | 32K (16K + q8_0 only when memory is tight; costs ~15%) |
+| Speculation | none for creation; ngram-simple for edits; MTP on Qwen3.5-4B-MTP-GGUF as experiment |
+
+If back to the 20 t/s target: no dense 4B will get there. Bandwidth math puts ceiling near 12 t/s. Would need sparse MoE with ~1B active parameters or successful MTP — both must pass quality gate.
+
+### 5. Which "failures" are worth retrying
+
+- **Worth retrying:** MTP and draft speculation at `-tb 8`/`-td` set; n-gram on edit workloads.
+- **Retry for diagnosis only:** kviq4_nl (read engine log); q4 KV at long fill.
+- **Don't retry:** q4_0/q4_1 KV for speed; all 12 threads for generation.
+
+Research sources are mostly GPU or Metal benchmarks — none of the CPU MTP numbers are measured on our hardware. The tuner's real-task test should be the judge.
 
 ---
 
-## Our struggles / what failed
+## What we want from you (follow-up questions)
 
-Please understand these are our **actual measured failures**, not theoretical concerns:
+Given the research above, the next steps are clear:
 
-| What we tried | Result | Why it failed (our analysis) |
-|---------------|--------|------------------------------|
-| q8_0 KV cache + real task | 26% slower (68 s vs 54 s) | KV quant costs prompt-processing speed (~19% at 32K); task is dominated by prompt processing |
-| q4_0 KV cache real task | 73.5 s vs f16 50.5 s | Q4 KV slower than f16 on CPU for this model/task |
-| q4_1 KV cache real task | 81 s vs f16 50.5 s | Q4_1 KV slower than f16 |
-| kviq4_nl KV cache | Failed both runs (-1 s) | IQ4_NL KV did not work at all |
-| All 12 CPU threads | Generation collapses to <1 t/s | Memory bandwidth contention; 8 threads is better |
-| n-gram speculation | Adds overhead, slows real task | Speculation overhead > benefit for code-editing |
-| Draft model speculation (Qwen2.5-0.5B) | Not compelling | Draft model overhead > tokens saved on CPU |
-| Fresh engine rebuild | ~30% slower across all KV types | Unsloth 2026.12.6 / llama.cpp b13121 is slower than previous build |
-
----
-
-## Our architecture (relevant context)
-
-- Engine: Unsloth serving GGUF models via llama-server (CPU), Anthropic-compatible `/v1/messages` endpoint
-- Profiles in `config/profiles/*.json` define model + load settings (`cache_type_kv`, `n_batch`, `n_ubatch`, `extra_args` for llama.cpp)
-- Real-task measurement (`tune-profiles.ps1`/`tune-profiles.sh`) runs the bare file-creation task per profile; micro-benchmarks nominate settings, real task approves them
-- Generation target: 10 t/s; prompt-processing target: unset
-- Model weight quant is IQ4_XS; KV cache quant is a separate runtime setting (f16 default)
-
----
-
-## What we want from you
-
-Given our measured failures above, please:
-
-1. Confirm whether Q4 KV cache quantization is expected to help or hurt CPU-only inference for a 4B model at 32K context
-2. Recommend the most promising KV cache type + speculation combination to try next
-3. Point to any llama.cpp/unSloth releases in late 2026 that introduced new KV types or speculation methods we should evaluate
-4. Suggest optimal parameters (threads, batch, micro-batch, context, KV type, speculation) for our i7-1265U / 31.4 GiB RAM / CPU-only setup targeting 10+ t/s generation
-5. Identify which of our "failed" approaches might work with different parameters or a different model
+1. **Fix the 30% engine regression first** — diff `/llama-flags` and `system_info` between old (faster) and new (slower) engine builds; confirm AVX2/FMA/AVX_VNNI/repack, check `--fit on` behavior, re-run on quiet host.
+2. **Test MTP** with `unsloth/Qwen3.5-4B-MTP-GGUF`, `--spec-type draft-mtp --spec-draft-n-max 2/3`, `-tb 8`, `-td` set, on edit-heavy workloads.
+3. **Test n-gram** on Edit-heavy sessions (not file creation), possibly combined with MTP.
+4. **Re-test q4/q8 KV at long fill** (7K+ token prompt, measure generation t/s) — the one case not yet covered.
+5. **Diagnose kviq4_nl** by reading the engine log for the load failure.
+6. Consider TBQ3_0/TBQ4_0 KV types if merged into the build (check release notes).

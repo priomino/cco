@@ -107,34 +107,44 @@ Caveats:
 
 ---
 
-## Engine gap: Unsloth wrapper halves throughput — EVIDENCED
+## Engine gap: Unsloth-served path ~1.6x slower than direct llama-server — EVIDENCED
 
-Direct llama-server and llama-bench agree (~9-10 t/s generation), but bench_api through Unsloth's port-8888 wrapper gives ~5.6-5.7 t/s — a **~1.6x ratio**, not the previously estimated 2x. The machine is fine (direct server varies with load but stays ~9 t/s); the slowdown is localized to the Unsloth-managed server launch, not machine state.
+Direct llama-server and llama-bench agree (~9-10 t/s generation), but bench_api through Unsloth's port-8888 wrapper gives ~5.6-5.8 t/s — a **~1.6x ratio**, not the previously estimated 2x. The machine is fine (direct server stays ~9 t/s); the slowdown is localized to the Unsloth-managed server path, not machine state.
 
-**Interleaved A/B test results (3 rounds each, alternating to control for machine state):**
+**Interleaved A/B test results (2 rounds each, alternating to control for machine state, clean slate):**
 
-| Method | Gen t/s (mean, range) | Prompt t/s (mean) |
-|--------|----------------------|-------------------|
-| Direct llama-server (-t 6) | 9.1 (8.4-10.0) | 34.5 |
-| Unsloth bench_api (base) | 6.0 (5.8-6.1) | 20.1 |
+| Method | Gen t/s (range) | Prompt t/s (mean) |
+|--------|-----------------|-------------------|
+| Direct llama-server (-t 6) | 9.0-9.1 | 34.7 |
+| Unsloth bench_api (base) | 5.6-5.8 | 17.8-21.3 |
 
-**Ratio: 1.51x** — direct server is ~51% faster than Unsloth wrapper on generation.
+**Ratio: ~1.6x** — direct server is ~60% faster than Unsloth wrapper on generation.
 
-**Wrapper server cmdline (PID 1, clean restart):**
+**Two confounds were identified and controlled:**
+
+1. **Stale Qwen2.5-7B server respawns during bench_api** — Unsloth spawns a Qwen2.5-7B llama-server at startup (`-hf` startup model) that competes for CPU/memory bandwidth. During one monitored run it climbed from 35% to **509% CPU** (~5 of 12 vCPUs). It appears only on the wrapper arm (direct server is immune). After killing it, interleaved results are stable: direct 9.0-9.1 gen t/s, Unsloth 5.6-5.7 gen t/s.
+
+   **Why it respawns:** Unsloth's startup model (`-hf` flag on PID 1) loads Qwen2.5-7B at container start, then bench_api loads Qwen3-4B through the API. Both servers run simultaneously, competing for ~5 vCPUs each. This likely explains earlier run-to-run drift (story 2.7→4.4, copy 7.2→8.5 across sessions).
+
+2. **Even with a clean slate, the gap persists** at ~1.6x — direct 9.0-9.1 vs Unsloth 5.6-5.8. This is not caused by the 7B competitor alone.
+
+**Wrapper process context (PID 1):**
 ```
-/home/cco/.unsloth/studio/unsloth_studio/bin/python /home/cco/.local/bin/unsloth run -hf /models/Qwen3-4B-Instruct-2507-IQ4_XS.gguf --context-length 32768 --parallel 1 --host 0.0.0.0 --port 8888 --api-only --disable-tools --speculative-type off --temperature 0.7
+cmdline: unsloth run -hf /models/Qwen3-4B-Instruct-2507-IQ4_XS.gguf --context-length 32768 --parallel 1 --host 0.0.0.0 --port 8888 --api-only --disable-tools --speculative-type off --temperature 0.7
 ```
-
-**PID 1 process context:**
 - Threads: 27, Cpus_allowed_list: 0-11 (all 12 CPUs available)
-- Env vars include: UNSLOTH_API_ONLY=1, UNSLOTH_DISABLE_CPU_FALLBACK=1, UNSLOTH_OPENBLAS_DEFAULTED=6, UNSLOTH_IS_PRESENT=1
-- No `-t`, `-tb`, or `--spec-type` passed to llama-server — Unsloth manages llama-server in-process
+- Env vars: UNSLOTH_API_ONLY=1, UNSLOTH_DISABLE_CPU_FALLBACK=1, UNSLOTH_OPENBLAS_DEFAULTED=6, UNSLOTH_IS_PRESENT=1
+- Child llama-server cmdline during load: `--parallel 1 --flash-attn on --no-context-shift -c 32768 --batch-size 2048 --ubatch-size 512 --fit on --jinja` (no `-t`, no `-tb`, no `--spec-type`)
+- Child binary sha256: `57f5f138e59d63970ee842f10dd580c6ed5e4af7d112291f41e69b539f83301d`
 
-**Important caveat:** A stale Qwen2.5-7B llama-server from a previous session kept restarting under Unsloth (PIDs 1238, 3566, 4127) and competing for CPU/memory bandwidth during early tests. After killing it, interleaved results are stable (direct: 9.0-9.1 gen t/s across 2 rounds; Unsloth: 5.6-5.7). This stale server is a likely contributor to earlier run-to-run drift but does not explain the 1.6x gap — the gap persists with a clean slate.
+**Conclusion:** the slowdown is in Unsloth's serving wrapper path, not llama.cpp kernels or machine state. Fixing it would restore ~9-10 t/s generation — enough to nearly meet the 10 t/s target without KV or speculation changes.
 
-**Conclusion:** the gap is in Unsloth's serving wrapper (request batching, slot management, or Python-side overhead), not in llama.cpp kernels or machine state. Fixing the wrapper would restore ~9-10 t/s generation — enough to nearly meet the 10 t/s target without any KV or speculation changes.
+**To find the exact cause:**
+- Capture child llama-server `/proc/<pid>/environ` during a load (not yet done — PID 1 environ captured, child's not yet)
+- Run `top -H` during bench_api to check if Unsloth's Python steals CPU from llama-server's 6 threads
+- Launch direct llama-server with identical child cmdline+env — if fast, difference is process context; if slow, bisect flags (`--load-mode none`, `--fit on`, `--jinja`, batch/ubatch)
 
-**To find the exact cause:** capture `/proc/1/cmdline` and `/proc/1/environ` during a bench_api run (already have cmdline above), run `top -H` during bench_api to check if Unsloth's Python or llama-server is CPU-bound, then launch a direct server with the exact same flags and env vars to bisect.
+**Realistic outcomes:** a flag or env override via `llama_extra_args`, a pin to the old engine (2026.10.5), a direct-llama-server path in CCO (trades Studio gateway), or an upstream report with this repro. Also run the same interleaved A/B on the old 2026.10.5 engine — if it's fast through its wrapper, you have a clean version-specific regression to report.
 
 ---
 
@@ -142,27 +152,26 @@ Direct llama-server and llama-bench agree (~9-10 t/s generation), but bench_api 
 
 ### Order of execution
 
-1. **Fix the Unsloth wrapper** — EVIDENCED 1.5-1.6x throughput gap (~9 vs ~6 gen t/s). This is the highest-impact item: fixing it restores ~10 t/s, nearly meeting the 10 t/s target without KV or speculation changes.
+1. **Fix the Unsloth wrapper** — EVIDENCED ~1.6x throughput gap (~9 vs ~6 gen t/s). This is the highest-impact item: fixing it restores ~10 t/s, nearly meeting the 10 t/s target without KV or speculation changes.
 
-   **Evidence** (interleaved A/B, alternating rounds to control machine state, clean slate after killing stale Qwen2.5-7B server):
+   **Evidence** (interleaved A/B, alternating rounds, clean slate after killing stale Qwen2.5-7B server):
    - Direct llama-server (-t 6): gen 9.0-9.1 t/s across 2 rounds, prompt 34.7 t/s
-   - Unsloth bench_api (base): gen 5.6-5.7 t/s across 2 rounds, prompt 17.8-18.6 t/s
+   - Unsloth bench_api (base): gen 5.6-5.8 t/s across 2 rounds, prompt 17.8-21.3 t/s
    - Ratio: ~1.60x
    - Non-overlapping ranges confirm the gap is real, not harness noise
 
-   **Process context captured:**
-   - PID 1 (Unsloth Python): 27 threads, Cpus_allowed_list 0-11, cmdline includes `--api-only --disable-tools --speculative-type off`
-   - Child llama-server cmdline during load: `--parallel 1 --flash-attn on --no-context-shift -c 32768 --batch-size 2048 --ubatch-size 512 --cache-ram ~2600 --fit on --jinja --api-key-file ...` (no `-t`, no `-tb`, no `--spec-type`)
-   - Binary sha256: `57f5f138e59d63970ee842f10dd580c6ed5e4af7d112291f41e69b539f83301d`
+   **Two confounds identified:**
+   - Stale Qwen2.5-7B server respawns during bench_api (Unsloth `-hf` startup model), climbing to 509% CPU (~5 vCPUs). Killed; gap persists at ~1.6x even with clean slate.
+   - Even without the 7B competitor, direct server beats Unsloth wrapper by ~1.6x.
 
-   **Still to capture (for root-cause bisect):** child llama-server `/proc/<pid>/environ` during a load, `top -H` during bench_api to check if Unsloth's Python steals CPU, child taskset/nice. Then launch direct llama-server with identical child cmdline+env — if fast, difference is process context; if slow, bisect flags (`--load-mode none`, `--fit on`, `--jinja`).
+   **Process context captured:**
+   - PID 1 (Unsloth Python): 27 threads, Cpus_allowed_list 0-11, cmdline above
+   - Child llama-server cmdline during load: `--parallel 1 --flash-attn on --no-context-shift -c 32768 --batch-size 2048 --ubatch-size 512 --fit on --jinja` (no `-t`, no `-tb`, no `--spec-type`)
+   - Child binary sha256: `57f5f138e59d63970ee842f10dd580c6ed5e4af7d112291f41e69b539f83301d`
+
+   **Still to capture (for root-cause bisect):** child llama-server `/proc/<pid>/environ` during a load, `top -H` during bench_api to check if Unsloth's Python steals CPU, child taskset/nice. Then launch direct llama-server with identical child cmdline+env — if fast, difference is process context; if slow, bisect flags (`--load-mode none`, `--fit on`, `--jinja`, batch/ubatch size).
 
    **Realistic outcomes:** a flag or env override via `llama_extra_args`, a pin to the old engine (2026.10.5), a direct-llama-server path in CCO (trades Studio gateway), or an upstream report with this repro. Also run the same interleaved A/B on the old 2026.10.5 engine — if it's fast through its wrapper, you have a clean version-specific regression to report.
-4. **Prompt-cache reuse check** — DONE (9.4× speedup on shared prefix). Still need to test with Claude Code side requests present.
-5. **Prefill quant test** — compare prefill for Q4_0 or Q4_K_M vs IQ4_XS with `llama-bench -p 512`. IQ4_XS may not get repacked kernels (REPACK=1 in system_info). A faster-prefill quant could win on the ~74% prefill task.
-6. **MTP with n-max 2** — moved to bottom of list. Draft verification is compute-bound on this CPU; MTP likely yields at most 1.2-1.4× on generation and taxes prefill 10-50% on a ~74% prefill task. Run only after cache check, or skip.
-7. **Qwen3-0.6B Q4 draft** — PENDING, only if cache reuse confirmed.
-8. **TBQ3_0 / TBQ4_0 — skip** — PR closed by maintainer for lack of evidence.
 
 ---
 

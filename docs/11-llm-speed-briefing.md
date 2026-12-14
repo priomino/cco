@@ -107,26 +107,34 @@ Caveats:
 
 ---
 
-## Engine gap: 53% (llama-bench vs bench_api) — RESOLVED
+## Engine gap: Unsloth wrapper halves throughput — EVIDENCED
 
-llama-bench depth-0 f16 gives **11.44 t/s**, direct llama-server gives **9.6-10.2 t/s**, but bench_api through Unsloth gives **5.6 t/s** — a ~46% gap caused by the Unsloth wrapper, not the engine or machine.
+Direct llama-server and llama-bench agree (~9-10 t/s generation), but bench_api through Unsloth's port-8888 wrapper gives ~5.6-5.7 t/s — a **~1.6x ratio**, not the previously estimated 2x. The machine is fine (direct server varies with load but stays ~9 t/s); the wrapper caps throughput regardless.
 
-Evidence:
-- **Direct llama-server at -t 6**: 9.61 gen t/s, 41.1 prompt t/s (story prompt, same prompt as bench_api)
-- **Direct llama-server at -t 8**: 10.21 gen t/s, 45.3 prompt t/s
-- **bench_api base (Unsloth wrapper)**: 5.6 gen t/s, 20.2 prompt t/s
-- **llama-bench at -t 8**: 10.9 gen t/s, 38.4 prompt t/s
+**Interleaved A/B test results (3 rounds each, alternating to control for machine state):**
 
-Direct server and llama-bench agree (~10 t/s), but Unsloth's port-8888 wrapper halves throughput. Both generation AND prefill are halved (41 → 20 prompt t/s), which is a wrapper-level throughput limit, not a thread-count issue.
+| Method | Gen t/s (mean, range) | Prompt t/s (mean) |
+|--------|----------------------|-------------------|
+| Direct llama-server (-t 6) | 9.1 (8.4-10.0) | 34.5 |
+| Unsloth bench_api (base) | 6.0 (5.8-6.1) | 20.1 |
 
-The running Unsloth server cmdline (PID 61, clean restart):
+**Ratio: 1.51x** — direct server is ~51% faster than Unsloth wrapper on generation.
+
+**Wrapper server cmdline (PID 1, clean restart):**
 ```
---parallel 1 --flash-attn on --no-context-shift -c 32768 --cache-ram 2253 --fit on --jinja
---api-key-file /home/cco/.unsloth/studio/auth/llama_api_key_...
+/home/cco/.unsloth/studio/unsloth_studio/bin/python /home/cco/.local/bin/unsloth run -hf /models/Qwen3-4B-Instruct-2507-IQ4_XS.gguf --context-length 32768 --parallel 1 --host 0.0.0.0 --port 8888 --api-only --disable-tools --speculative-type off --temperature 0.7
 ```
-No `-t`, no `-tb`, no `--spec-type` — defaults apply. Unclear if Unsloth passes explicit thread counts to llama-server or relies on defaults.
 
-**Conclusion:** the regression is in Unsloth's serving wrapper (llama-server launch path, request batching, or slot management), not in llama.cpp kernels. Fixing this would restore ~10 t/s generation — enough to nearly meet the 10 t/s target without any KV or speculation changes.
+**PID 1 process context:**
+- Threads: 27, Cpus_allowed_list: 0-11 (all 12 CPUs available)
+- Env vars include: UNSLOTH_API_ONLY=1, UNSLOTH_DISABLE_CPU_FALLBACK=1, UNSLOTH_OPENBLAS_DEFAULTED=6, UNSLOTH_IS_PRESENT=1
+- No `-t`, `-tb`, or `--spec-type` passed to llama-server — Unsloth manages llama-server in-process
+
+**Important caveat:** A stale Qwen2.5-7B llama-server from a previous session kept restarting under Unsloth (PIDs 1238, 3566, 4127) and competing for CPU/memory bandwidth during early tests. After killing it, interleaved results are stable (direct: 9.0-9.1 gen t/s across 2 rounds; Unsloth: 5.6-5.7). This stale server is a likely contributor to earlier run-to-run drift but does not explain the 1.6x gap — the gap persists with a clean slate.
+
+**Conclusion:** the gap is in Unsloth's serving wrapper (request batching, slot management, or Python-side overhead), not in llama.cpp kernels or machine state. Fixing the wrapper would restore ~9-10 t/s generation — enough to nearly meet the 10 t/s target without any KV or speculation changes.
+
+**To find the exact cause:** capture `/proc/1/cmdline` and `/proc/1/environ` during a bench_api run (already have cmdline above), run `top -H` during bench_api to check if Unsloth's Python or llama-server is CPU-bound, then launch a direct server with the exact same flags and env vars to bisect.
 
 ---
 
@@ -156,7 +164,7 @@ No `-t`, no `-tb`, no `--spec-type` — defaults apply. Unclear if Unsloth passe
 | Context | 32K | verified |
 | Speculation | **ngram_mod for edits** (8.8 copy t/s, +53% over base); draft-simple not recommended | verified via bench_api, 3 runs |
 
-Bandwidth math puts the dense-model ceiling near 11-12 t/s generation. The Unsloth wrapper currently caps throughput at ~5.6 t/s; fixing it restores ~10 t/s (direct llama-server measured 9.6-10.2). To reach 20 t/s you'd need sparse MoE (~1B active params) — both must pass quality gate.
+Bandwidth math puts the dense-model ceiling near 11-12 t/s generation. The Unsloth wrapper currently caps throughput at ~5.6-5.7 t/s (1.6x below direct llama-server's ~9-10 t/s). Fixing the wrapper restores ~10 t/s. To reach 20 t/s you'd need sparse MoE (~1B active params) — both must pass quality gate.
 
 ---
 

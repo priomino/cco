@@ -10,7 +10,7 @@ Baseline model: Qwen3-4B-Instruct-2507 IQ4_XS (~2.27 GiB), 32,768-token context.
 
 Current generation speed target: 10 tokens/s (retargeted from 15 after tuning showed no gate-passing candidate reaches 15 t/s on this CPU).
 
-Prompt processing: ~18-21 t/s. Generation: ~4-6 t/s (about 2 t/s after a 7,000-token prompt).
+Prompt processing: ~18-21 t/s. Generation: ~8-10 t/s on clean arms (about 2 t/s after a 7,000-token prompt).
 
 Quality gate: not yet defined in this document. Any KV quantization or speculation change needs at least KLD or perplexity at 32K context plus the project's quality gate before it can be recommended for default profiles.
 
@@ -20,33 +20,41 @@ Quality gate: not yet defined in this document. Any KV quantization or speculati
 
 All measurements taken by running `tests/tuning/bench_api.py` inside the engine container. Each variant ran 3 times (2 story seeds × 2 copy trials per run); values are mean across runs. Earlier single-run numbers (5.4/8.5 etc.) are superseded by the 3-run means below.
 
-**IMPORTANT caveat:** All numbers in this table except "base" were measured while a stale Qwen2.5-7B server from Unsloth's `-hf` startup model was respawning during bench_api, competing for CPU (~509% CPU). The clean A/B test (container reconfigured to serve Qwen3-4B directly, all servers SIGKILLed between rounds) measured clean base at **9.0 t/s gen** vs confounded base at **5.6 t/s**. Relative comparisons between variants (e.g., ngram_mod +53% copy over base) were measured under the same confound and may not hold on clean arms. Re-verify all variant numbers on clean arms before relying on them.
+**IMPORTANT caveat:** All numbers in this table except "base" were measured while a stale Qwen2.5-7B server from Unsloth's `-hf` startup model was respawning during bench_api, competing for CPU (~509% CPU). The clean A/B test (container reconfigured to serve Qwen3-4B directly, all servers SIGKILLed between rounds) measured clean base at **9.0 t/s gen** vs confounded base at **5.6 t/s**. Relative comparisons between variants (e.g., ngram_mod +53% copy over base) were measured under the same confound and **do not hold on clean arms** — see clean-arm numbers below before relying on any variant conclusion.
+
+Clean-arm re-test (3 interleaved rounds, one verified Qwen3-4B server per run):
 
 | Variant | What it tests | Story gen t/s | Copy gen t/s | Prompt t/s | Notes |
 |---------|---------------|---------------|--------------|------------|-------|
-| base | f16 KV, 6 threads, defaults | **5.6 ± 0.1** | **5.7 ± 0.1** | 20.2 | Reference, 3 runs (confounded by stale Qwen2.5-7B) |
-| base_clean | f16 KV, 6 threads, defaults, Qwen3-4B startup model | **9.0 ± 0.6** | — | 35.8 | Clean arms, 3 rounds, no 7B competitor. Ratio vs direct (9.5) = 1.05x |
-| kvq4_0 | Q4_0 KV cache, -tb 12 | 5.5 | 5.5 | 23.2 | RSS 4.93 GiB (vs 6.18 f16) — confounded |
-| kvq4_1 | Q4_1 KV cache, -tb 12 | 5.4 | 5.4 | 22.9 | RSS 4.98 GiB — confounded |
-| kvq8 | Q8_0 KV cache, -tb 12 | 5.6 | 5.6 | 23.2 | RSS 5.36 GiB — confounded |
-| kviq4_nl | IQ4_NL KV cache | 4.4 | 4.4 | 16.9 | Loads fine on this build — confounded |
-| ngram_simple | n-gram speculation | 5.4 | **8.5** | 23.6 | 62.5% acceptance on copy — confounded |
-| ngram_mod | n-gram-mod speculation | **5.5** | **8.8** | 23.9 | 61% acceptance; +53% copy over base — confounded |
+| base | f16 KV, 6 threads, defaults | **8.9 ± 0.4** | **9.9 ± 0.2** | 34.4 | Clean arms, 3 runs |
+| base_clean | f16 KV, 6 threads, defaults, Qwen3-4B startup model | **9.0 ± 0.6** | — | 35.8 | From engine-gap test, clean arms |
+| kvq4_0 | Q4_0 KV cache, -tb 12 | 5.5 | 5.5 | 23.2 | RSS 4.93 GiB (vs 6.18 f16) — confounded, re-verify |
+| kvq4_1 | Q4_1 KV cache, -tb 12 | 5.4 | 5.4 | 22.9 | RSS 4.98 GiB — confounded, re-verify |
+| kvq8 | Q8_0 KV cache, -tb 12 | 5.6 | 5.6 | 23.2 | RSS 5.36 GiB — confounded, re-verify |
+| kviq4_nl | IQ4_NL KV cache | 4.4 | 4.4 | 16.9 | Loads fine on this build — confounded, re-verify |
+| ngram_simple | n-gram speculation | **8.8** | **10.5** | 35.5 | 62.5% acceptance (contended); clean: +6% copy |
+| ngram_mod | n-gram-mod speculation | **8.8** | **10.7** | 35.4 | 61% acceptance (contended); clean: +8% copy |
 | ngram_map_k | n-gram-map-k speculation | 5.5 | 5.5 | 23.5 | **0% acceptance** — no benefit — confounded |
-| draft03_n3_q3 | draft-simple + Qwen2.5-0.5B-Q3, n-max 3 | **4.4** | **8.5** | 22.6 | 92.7% acceptance copy; -21% story — confounded |
+| draft03_n3_q3 | draft-simple + Qwen2.5-0.5B-Q3, n-max 3 | **8.9** | **9.2** | 37.5 | Clean: draft copy slower than base 9.9 — not recommended |
 | t8 | 8 threads | 5.7 | 5.7 | 21.3 | Same gen as base — confounded |
 
 Key findings:
 
-1. **Q4 KV cache (q4_0/q4_1)** is marginally slower than f16 for short-output tasks (5.4-5.5 vs 5.7 t/s gen), but uses less memory (4.93 vs 6.18 GiB RSS). It's a capacity tool, not a speed tool. **Confounded by stale 7B server** — re-verify on clean arms.
-2. **kviq4_nl loads fine** at 4.4 t/s on this build (slower than f16). Earlier "-1 s" failure was on an older engine build. **Confounded.**
-3. **ngram_mod is the clear winner for Edit-style work**: copy 8.8 t/s vs base 5.7 (+53%), story unchanged at 5.5 t/s. Acceptance 61% on copy. This is the recommended default for edits. **Confounded** — relative numbers measured under the stale-7B confound; re-verify copy ratio on clean arms.
-4. **ngram_simple** gives 8.5 copy t/s at 62.5% acceptance — also good for edits, slightly below ngram_mod. **Confounded.**
-5. **draft03 model matches ngram_mod on copy** (8.5 vs 8.8) but costs 21% on story (4.4 vs 5.5), requires a second model file in memory, and needs 92.7% acceptance to break even. **Not recommended** — ngram_mod dominates it. **Confounded.**
-6. **Draft speculation hurts story** (base 5.6 → draft 4.4) but helps copy (base 5.7 → draft 8.5). File creation is worse with speculation; edits are better. **Confounded.**
-7. **t8 (8 threads) doesn't improve generation** — still 5.7 t/s. Suggests `-t 8` may not be reaching llama-server, or the CPU is already saturated at 6 threads. **Confounded.**
-8. **Memory is misleading** — RSS at short fill undercounts a 32K allocation because untouched KV pages aren't resident. Measure peak memory (cgroup or `docker stats`) after filling the context.
-9. **Clean slate matters.** Earlier runs showed large drift (story 2.7→4.4, copy 7.2→8.5) because a stale llama-server from a previous session (Qwen2.5-7B with speculation) was competing for CPU/memory bandwidth. After `docker restart`, drift collapsed to ±0.1 t/s across 3 runs.
+1. **ngram_mod copy speedup is only ~8% on clean arms** (10.7 vs base 9.9), not the +53% measured under the stale-7B confound (8.8 vs contended 5.7). Story is flat (~8.8-8.9) across all variants. Ngram_mod remains the best speculation variant but the benefit is modest.
+
+2. **draft03_n3_q3 does NOT help on clean arms**: copy 9.2 t/s vs base 9.9 t/s — slower, not faster. Story flat at 8.9. Requires a second model file in memory. **Not recommended.**
+
+3. **Q4 KV cache (q4_0/q4_1)** is marginally slower than f16 for short-output tasks (5.4-5.5 vs 5.7 contended gen), but uses less memory (4.93 vs 6.18 GiB RSS). It's a capacity tool, not a speed tool. **Confounded** — re-verify on clean arms.
+
+4. **kviq4_nl loads fine** at 4.4 t/s on this build (slower than f16). Earlier "-1 s" failure was on an older engine build. **Confounded.**
+
+5. **ngram_map_k** has **0% acceptance** — no benefit. **Confounded.**
+
+6. **t8 (8 threads) doesn't improve generation** — still 5.7 contended t/s. **Confounded.**
+
+7. **Memory is misleading** — RSS at short fill undercounts a 32K allocation because untouched KV pages aren't resident. Measure peak memory (cgroup or `docker stats`) after filling the context.
+
+8. **Clean slate matters.** Earlier runs showed large drift (story 2.7→4.4, copy 7.2→8.5) because a stale llama-server from a previous session (Qwen2.5-7B with speculation) was competing for CPU/memory bandwidth. After `docker restart`, drift collapsed to ±0.1 t/s across 3 runs.
 
 ---
 
@@ -61,7 +69,7 @@ The following numbers appeared in earlier versions of this document and must **n
 | draft03 story at -tb 12: 2.7 t/s | "custom test" | 4.4 t/s | Different measurement path |
 | q8_0 long-fill win: 43% faster than f16 at depth 7000 | llama-bench -p 0 | N/A | Retracted; q8_0 did not finish in 15 min at -p 512 depth 7000 |
 | tb8 vs tb12 draft: 49% improvement | "custom test" | ~3.5%, within noise | Same measurement path issue |
-| Unsloth wrapper ~1.6x slower than direct llama-server (gen 5.6-5.8 vs 9-10 t/s) | Interleaved A/B with stale Qwen2.5-7B running | ~1.05x (gen 9.0 vs 9.5 t/s) | The 1.6x gap was a stale Qwen2.5-7B server from Unsloth's `-hf` startup model respawning during bench_api, consuming ~509% CPU (~5 vCPUs). Once the container was configured to serve Qwen3-4B directly and all servers were SIGKILLed between rounds, clean A/B showed only ~5% overhead (Direct 9.5 t/s vs Unsloth 9.0 t/s, ratio 1.05x). |
+| Unsloth wrapper ~1.6x slower than direct llama-server (gen 5.6-5.8 vs 9-10 t/s) | Interleaved A/B with stale Qwen2.5-7B running | ~1.05x (gen 9.0 vs 9.5 t/s) | The 1.6x gap was a stale Qwen2.5-7B server from Unsloth's `-hf` startup model respawning during bench_api, consuming ~509% CPU (~5 vCPUs). Once the container was configured to serve Qwen3-4B directly and all servers were SIGKILLed between rounds, clean A/B showed ranges overlapping (Direct 8.3-9.7 vs Unsloth 8.3-9.6), so no wrapper overhead is measurable — consistent with ~0-5%, not 60%. |
 
 ---
 
@@ -82,7 +90,7 @@ Test: `llama-bench -m /models/Qwen3-4B-Instruct-2507-IQ4_XS.gguf -p 512 -n 128 -
 | f16 | 16.89 | 2.35 | Confirmed |
 | q8_0 | — | — | Did not finish in 15 min |
 
-**Interpretation:** f16 prompt at depth is 16.89 t/s vs 20.2 t/s at depth 0 (from bench_api base). Prompt slows ~16% at depth. Generation drops from 5.6 base to 2.35 at depth — a 58% drop.
+**Interpretation:** f16 prompt at depth is 16.89 t/s vs 20.2 t/s at depth 0 (from bench_api base_clean). Generation drops to 2.35 t/s at depth 7000 on f16 (llama-bench micro-benchmark, not comparable to short-output bench_api gen).
 
 **Important caveats:**
 - This is a pure llama-bench micro-benchmark, not through the Unsloth serving path. Results may differ from bench_api.
@@ -140,23 +148,26 @@ Direct llama-server and bench_api agree (~9-10 t/s generation). The earlier **~1
 
 ### Order of execution
 
-1. **Re-take variant tables on clean setup** (prerequisite for everything below). Earlier ngram/draft/KV numbers were measured with a contended base (5.7 t/s vs clean ~9). Re-run 3 interleaved rounds, one verified server per run, covering base, `-tb 12`, ngram_simple, ngram_mod, q8_0 KV, and draft03_n3_q3 once. Expect ngram copy to land higher relative to clean base (~13-15 on code per October data).
+1. **ngram_mod as optional edit profile** — EVIDENCED but modest on clean arms: copy 10.7 t/s vs base 9.9 t/s (~8% gain), story flat (~8.8). Deploy as optional edit profile (not default) pending quality gate sign-off. The earlier +53% figure was measured under the stale-7B confound (8.8 vs contended 5.7 base) and does not hold.
 
-2. **ngram_mod as optional edit profile** — EVIDENCED +53% copy speed (8.8 vs 5.7 contended base, story unchanged) but the ratio is measured under the stale-7B confound; re-verify copy ratio on clean arms before deploying. Deploy as optional edit profile (not default) pending quality gate sign-off.
+   **Evidence** (clean arms, 3 rounds each, one verified Qwen3-4B server per run):
+   - ngram_mod: copy 10.7 t/s, story 8.8 t/s
+   - base: copy 9.9 t/s, story 8.9 t/s
+   - Ratio: copy +8%, story ~1.0x
 
-3. **Prompt-cache reuse** — VERIFIED ~9.4x wall-time speedup on warm turns (98.1s → 10.4s). Add a warm-turn metric to the tuner; real-world use is mostly warm turns.
+2. **Prompt-cache reuse** — VERIFIED ~9.4x wall-time speedup on warm turns (98.1s → 10.4s). Add a warm-turn metric to the tuner; real-world use is mostly warm turns.
 
-4. **KV quantization** — Q4_0 KV cache reduces RSS (4.93 vs 6.18 GiB) at marginally lower gen speed (5.5 vs 5.7 contended t/s). A capacity tool, not a speed tool. Requires quality gate (KLD/perplexity at 32K context) before default use. **Confounded** — re-verify on clean arms.
+3. **KV quantization** — Q4_0 KV cache reduces RSS (4.93 vs 6.18 GiB) at marginally lower gen speed. A capacity tool, not a speed tool. Requires quality gate (KLD/perplexity at 32K context) before default use. **Confounded** — re-verify on clean arms.
 
-5. **Engine wrapper overhead** — RESOLVED: clean A/B shows no measurable overhead (Direct 9.5 t/s vs Unsloth 9.0 t/s, ratio 1.05x, ranges overlap). No action needed.
+4. **Engine wrapper overhead** — RESOLVED: clean A/B shows no measurable overhead (Direct 9.5 t/s vs Unsloth 9.0 t/s, ratio 1.05x, ranges overlap). No action needed.
 
-6. **30% engine regression** — UNCONFIRMED. Clean new-engine numbers (~9-9.5) vs old-engine October numbers (9.6-10.3) leave at most ~10% gap, likely the same confound. A/B against old engine only if its image (2026.10.5) is still handy.
+5. **draft-simple speculation** — NOT RECOMMENDED on clean arms: copy 9.2 t/s vs base 9.9 t/s (slower), story flat (~8.9), needs a second model file in memory. ngram_mod dominates it.
 
-7. **draft-simple speculation** — NOT RECOMMENDED: hurts story (-21%), copy matches ngram_mod, needs a second model file in memory. ngram_mod dominates it. **Confounded.**
+6. **kviq4_nl, ngram_map_k** — not recommended (kviq4_nl slower at 4.4 contended t/s; ngram_map_k has 0% acceptance). **Confounded.**
 
-8. **kviq4_nl, ngram_map_k** — not recommended (kviq4_nl slower at 4.4 t/s; ngram_map_k has 0% acceptance). **Confounded.**
+7. **30% engine regression** — UNCONFIRMED. Clean new-engine numbers (~9-9.5) vs old-engine October numbers (9.6-10.3) leave at most ~10% gap, likely the same confound. A/B against old engine only if its image (2026.10.5) is still handy.
 
-9. **MTP** — parked / deprioritized.
+8. **MTP** — parked / deprioritized.
 
 ## Suggested parameters for i7-1265U (tentative)
 
@@ -167,7 +178,7 @@ Direct llama-server and bench_api agree (~9-10 t/s generation). The earlier **~1
 | Threads `-t` / `-tb` | 6 / 8 plain; 6 / 8 for speculation | `-t 8` unverified (may not reach server) |
 | Batch / ubatch | 2048 / 512 | unverified |
 | Context | 32K | verified |
-| Speculation | **ngram_mod for edits** (8.8 copy t/s, +53% over base); draft-simple not recommended | verified via bench_api, 3 runs |
+| Speculation | **ngram_mod for edits** (clean: copy 10.7 t/s vs base 9.9 t/s, ~8% gain; story flat); draft-simple not recommended | verified via bench_api, 3 clean runs |
 
 Bandwidth math puts the dense-model ceiling near 11-12 t/s generation. Direct llama-server achieves ~9-10 t/s (~95% of ceiling); Unsloth bench_api achieves ~9 t/s — within noise of direct, so no wrapper overhead is measurable from this data. To reach 20 t/s you'd need sparse MoE (~1B active params) — both must pass quality gate.
 

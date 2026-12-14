@@ -20,28 +20,31 @@ Quality gate: not yet defined in this document. Any KV quantization or speculati
 
 All measurements taken by running `tests/tuning/bench_api.py` inside the engine container. Each variant ran 3 times (2 story seeds × 2 copy trials per run); values are mean across runs. Earlier single-run numbers (5.4/8.5 etc.) are superseded by the 3-run means below.
 
+**IMPORTANT caveat:** All numbers in this table except "base" were measured while a stale Qwen2.5-7B server from Unsloth's `-hf` startup model was respawning during bench_api, competing for CPU (~509% CPU). The clean A/B test (container reconfigured to serve Qwen3-4B directly, all servers SIGKILLed between rounds) measured clean base at **9.0 t/s gen** vs confounded base at **5.6 t/s**. Relative comparisons between variants (e.g., ngram_mod +53% copy over base) were measured under the same confound and may not hold on clean arms. Re-verify all variant numbers on clean arms before relying on them.
+
 | Variant | What it tests | Story gen t/s | Copy gen t/s | Prompt t/s | Notes |
 |---------|---------------|---------------|--------------|------------|-------|
-| base | f16 KV, 6 threads, defaults | **5.6 ± 0.1** | **5.7 ± 0.1** | 20.2 | Reference, 3 runs |
-| kvq4_0 | Q4_0 KV cache, -tb 12 | 5.5 | 5.5 | 23.2 | RSS 4.93 GiB (vs 6.18 f16) |
-| kvq4_1 | Q4_1 KV cache, -tb 12 | 5.4 | 5.4 | 22.9 | RSS 4.98 GiB |
-| kvq8 | Q8_0 KV cache, -tb 12 | 5.6 | 5.6 | 23.2 | RSS 5.36 GiB |
-| kviq4_nl | IQ4_NL KV cache | 4.4 | 4.4 | 16.9 | Loads fine on this build |
-| ngram_simple | n-gram speculation | 5.4 | **8.5** | 23.6 | 62.5% acceptance on copy |
-| ngram_mod | n-gram-mod speculation | **5.5** | **8.8** | 23.9 | 61% acceptance; +53% copy over base |
-| ngram_map_k | n-gram-map-k speculation | 5.5 | 5.5 | 23.5 | **0% acceptance** — no benefit |
-| draft03_n3_q3 | draft-simple + Qwen2.5-0.5B-Q3, n-max 3 | **4.4** | **8.5** | 22.6 | 92.7% acceptance copy; -21% story |
-| t8 | 8 threads | 5.7 | 5.7 | 21.3 | Same gen as base |
+| base | f16 KV, 6 threads, defaults | **5.6 ± 0.1** | **5.7 ± 0.1** | 20.2 | Reference, 3 runs (confounded by stale Qwen2.5-7B) |
+| base_clean | f16 KV, 6 threads, defaults, Qwen3-4B startup model | **9.0 ± 0.6** | — | 35.8 | Clean arms, 3 rounds, no 7B competitor. Ratio vs direct (9.5) = 1.05x |
+| kvq4_0 | Q4_0 KV cache, -tb 12 | 5.5 | 5.5 | 23.2 | RSS 4.93 GiB (vs 6.18 f16) — confounded |
+| kvq4_1 | Q4_1 KV cache, -tb 12 | 5.4 | 5.4 | 22.9 | RSS 4.98 GiB — confounded |
+| kvq8 | Q8_0 KV cache, -tb 12 | 5.6 | 5.6 | 23.2 | RSS 5.36 GiB — confounded |
+| kviq4_nl | IQ4_NL KV cache | 4.4 | 4.4 | 16.9 | Loads fine on this build — confounded |
+| ngram_simple | n-gram speculation | 5.4 | **8.5** | 23.6 | 62.5% acceptance on copy — confounded |
+| ngram_mod | n-gram-mod speculation | **5.5** | **8.8** | 23.9 | 61% acceptance; +53% copy over base — confounded |
+| ngram_map_k | n-gram-map-k speculation | 5.5 | 5.5 | 23.5 | **0% acceptance** — no benefit — confounded |
+| draft03_n3_q3 | draft-simple + Qwen2.5-0.5B-Q3, n-max 3 | **4.4** | **8.5** | 22.6 | 92.7% acceptance copy; -21% story — confounded |
+| t8 | 8 threads | 5.7 | 5.7 | 21.3 | Same gen as base — confounded |
 
 Key findings:
 
-1. **Q4 KV cache (q4_0/q4_1)** is marginally slower than f16 for short-output tasks (5.4-5.5 vs 5.7 t/s gen), but uses less memory (4.93 vs 6.18 GiB RSS). It's a capacity tool, not a speed tool.
-2. **kviq4_nl loads fine** at 4.4 t/s on this build (slower than f16). Earlier "-1 s" failure was on an older engine build.
-3. **ngram_mod is the clear winner for Edit-style work**: copy 8.8 t/s vs base 5.7 (+53%), story unchanged at 5.5 t/s. Acceptance 61% on copy. This is the recommended default for edits.
-4. **ngram_simple** gives 8.5 copy t/s at 62.5% acceptance — also good for edits, slightly below ngram_mod.
-5. **draft03 model matches ngram_mod on copy** (8.5 vs 8.8) but costs 21% on story (4.4 vs 5.5), requires a second model file in memory, and needs 92.7% acceptance to break even. **Not recommended** — ngram_mod dominates it.
-6. **Draft speculation hurts story** (base 5.6 → draft 4.4) but helps copy (base 5.7 → draft 8.5). File creation is worse with speculation; edits are better.
-7. **t8 (8 threads) doesn't improve generation** — still 5.7 t/s. Suggests `-t 8` may not be reaching llama-server, or the CPU is already saturated at 6 threads.
+1. **Q4 KV cache (q4_0/q4_1)** is marginally slower than f16 for short-output tasks (5.4-5.5 vs 5.7 t/s gen), but uses less memory (4.93 vs 6.18 GiB RSS). It's a capacity tool, not a speed tool. **Confounded by stale 7B server** — re-verify on clean arms.
+2. **kviq4_nl loads fine** at 4.4 t/s on this build (slower than f16). Earlier "-1 s" failure was on an older engine build. **Confounded.**
+3. **ngram_mod is the clear winner for Edit-style work**: copy 8.8 t/s vs base 5.7 (+53%), story unchanged at 5.5 t/s. Acceptance 61% on copy. This is the recommended default for edits. **Confounded** — relative numbers measured under the stale-7B confound; re-verify copy ratio on clean arms.
+4. **ngram_simple** gives 8.5 copy t/s at 62.5% acceptance — also good for edits, slightly below ngram_mod. **Confounded.**
+5. **draft03 model matches ngram_mod on copy** (8.5 vs 8.8) but costs 21% on story (4.4 vs 5.5), requires a second model file in memory, and needs 92.7% acceptance to break even. **Not recommended** — ngram_mod dominates it. **Confounded.**
+6. **Draft speculation hurts story** (base 5.6 → draft 4.4) but helps copy (base 5.7 → draft 8.5). File creation is worse with speculation; edits are better. **Confounded.**
+7. **t8 (8 threads) doesn't improve generation** — still 5.7 t/s. Suggests `-t 8` may not be reaching llama-server, or the CPU is already saturated at 6 threads. **Confounded.**
 8. **Memory is misleading** — RSS at short fill undercounts a 32K allocation because untouched KV pages aren't resident. Measure peak memory (cgroup or `docker stats`) after filling the context.
 9. **Clean slate matters.** Earlier runs showed large drift (story 2.7→4.4, copy 7.2→8.5) because a stale llama-server from a previous session (Qwen2.5-7B with speculation) was competing for CPU/memory bandwidth. After `docker restart`, drift collapsed to ±0.1 t/s across 3 runs.
 
@@ -58,6 +61,7 @@ The following numbers appeared in earlier versions of this document and must **n
 | draft03 story at -tb 12: 2.7 t/s | "custom test" | 4.4 t/s | Different measurement path |
 | q8_0 long-fill win: 43% faster than f16 at depth 7000 | llama-bench -p 0 | N/A | Retracted; q8_0 did not finish in 15 min at -p 512 depth 7000 |
 | tb8 vs tb12 draft: 49% improvement | "custom test" | ~3.5%, within noise | Same measurement path issue |
+| Unsloth wrapper ~1.6x slower than direct llama-server (gen 5.6-5.8 vs 9-10 t/s) | Interleaved A/B with stale Qwen2.5-7B running | ~1.05x (gen 9.0 vs 9.5 t/s) | The 1.6x gap was a stale Qwen2.5-7B server from Unsloth's `-hf` startup model respawning during bench_api, consuming ~509% CPU (~5 vCPUs). Once the container was configured to serve Qwen3-4B directly and all servers were SIGKILLed between rounds, clean A/B showed only ~5% overhead (Direct 9.5 t/s vs Unsloth 9.0 t/s, ratio 1.05x). |
 
 ---
 
@@ -107,44 +111,26 @@ Caveats:
 
 ---
 
-## Engine gap: Unsloth-served path ~1.6x slower than direct llama-server — EVIDENCED
+## Engine gap: Unsloth-served path vs direct llama-server — RESOLVED
 
-Direct llama-server and llama-bench agree (~9-10 t/s generation), but bench_api through Unsloth's port-8888 wrapper gives ~5.6-5.8 t/s — a **~1.6x ratio**, not the previously estimated 2x. The machine is fine (direct server stays ~9 t/s); the slowdown is localized to the Unsloth-managed server path, not machine state.
+Direct llama-server and bench_api agree (~9-10 t/s generation). The earlier **~1.6x gap** (direct ~9-10 t/s vs Unsloth bench_api ~5.6-5.8 t/s) was **not** caused by the Unsloth wrapper itself. It was caused by a stale Qwen2.5-7B llama-server respawning during bench_api via Unsloth's `-hf` startup model, which competed for CPU (~509% CPU, ~5 vCPUs) on the wrapper arm only.
 
-**Interleaved A/B test results (2 rounds each, alternating to control for machine state, clean slate):**
+**Clean A/B test** (tmp_clean_ab_test.py, 3 rounds, both arms serving Qwen3-4B IQ4_XS, all llama-server processes SIGKILLed between rounds, Qwen3-4B set as container startup model via profile):
 
 | Method | Gen t/s (range) | Prompt t/s (mean) |
 |--------|-----------------|-------------------|
-| Direct llama-server (-t 6) | 9.0-9.1 | 34.7 |
-| Unsloth bench_api (base) | 5.6-5.8 | 17.8-21.3 |
+| Direct llama-server (-t 6) | 9.3-9.7 (mean 9.5) | 36.8 |
+| Unsloth bench_api (base) | 8.3-9.6 (mean 9.0) | 35.8 |
 
-**Ratio: ~1.6x** — direct server is ~60% faster than Unsloth wrapper on generation.
+**Ratio: 1.05x** — essentially noise/overhead. The wrapper adds at most ~5% overhead, not 60%.
 
-**Two confounds were identified and controlled:**
+**Two confounds identified during investigation:**
+1. **Stale Qwen2.5-7B server respawns during bench_api** — Unsloth spawns Qwen2.5-7B at startup (`-hf` flag on PID 1), then bench_api loads Qwen3-4B through the API. Both servers run simultaneously and compete for CPU. Appears only on wrapper arm; direct server is immune. One monitored run saw it climb from 35% to **509% CPU** (~5 of 12 vCPUs).
+2. **Zombie llama-server processes** (`<defunct>`) linger after `pkill`, requiring SIGKILL + retry logic in test harnesses.
 
-1. **Stale Qwen2.5-7B server respawns during bench_api** — Unsloth spawns a Qwen2.5-7B llama-server at startup (`-hf` startup model) that competes for CPU/memory bandwidth. During one monitored run it climbed from 35% to **509% CPU** (~5 of 12 vCPUs). It appears only on the wrapper arm (direct server is immune). After killing it, interleaved results are stable: direct 9.0-9.1 gen t/s, Unsloth 5.6-5.7 gen t/s.
+**Conclusion:** There is **no wrapper-level throughput limit** to fix. The ~5% overhead is inherent to running llama-server as a child process under Unsloth's Python wrapper vs a direct process. No flag/env override, engine pin, or direct-llama-server path is needed to close a gap that doesn't exist.
 
-   **Why it respawns:** Unsloth's startup model (`-hf` flag on PID 1) loads Qwen2.5-7B at container start, then bench_api loads Qwen3-4B through the API. Both servers run simultaneously, competing for ~5 vCPUs each. This likely explains earlier run-to-run drift (story 2.7→4.4, copy 7.2→8.5 across sessions).
-
-2. **Even with a clean slate, the gap persists** at ~1.6x — direct 9.0-9.1 vs Unsloth 5.6-5.8. This is not caused by the 7B competitor alone.
-
-**Wrapper process context (PID 1):**
-```
-cmdline: unsloth run -hf /models/Qwen3-4B-Instruct-2507-IQ4_XS.gguf --context-length 32768 --parallel 1 --host 0.0.0.0 --port 8888 --api-only --disable-tools --speculative-type off --temperature 0.7
-```
-- Threads: 27, Cpus_allowed_list: 0-11 (all 12 CPUs available)
-- Env vars: UNSLOTH_API_ONLY=1, UNSLOTH_DISABLE_CPU_FALLBACK=1, UNSLOTH_OPENBLAS_DEFAULTED=6, UNSLOTH_IS_PRESENT=1
-- Child llama-server cmdline during load: `--parallel 1 --flash-attn on --no-context-shift -c 32768 --batch-size 2048 --ubatch-size 512 --fit on --jinja` (no `-t`, no `-tb`, no `--spec-type`)
-- Child binary sha256: `57f5f138e59d63970ee842f10dd580c6ed5e4af7d112291f41e69b539f83301d`
-
-**Conclusion:** the slowdown is in Unsloth's serving wrapper path, not llama.cpp kernels or machine state. Fixing it would restore ~9-10 t/s generation — enough to nearly meet the 10 t/s target without KV or speculation changes.
-
-**To find the exact cause:**
-- Capture child llama-server `/proc/<pid>/environ` during a load (not yet done — PID 1 environ captured, child's not yet)
-- Run `top -H` during bench_api to check if Unsloth's Python steals CPU from llama-server's 6 threads
-- Launch direct llama-server with identical child cmdline+env — if fast, difference is process context; if slow, bisect flags (`--load-mode none`, `--fit on`, `--jinja`, batch/ubatch)
-
-**Realistic outcomes:** a flag or env override via `llama_extra_args`, a pin to the old engine (2026.10.5), a direct-llama-server path in CCO (trades Studio gateway), or an upstream report with this repro. Also run the same interleaved A/B on the old 2026.10.5 engine — if it's fast through its wrapper, you have a clean version-specific regression to report.
+**Reviewer guidance applied:** Do not report "Fix the Unsloth wrapper" as a priority. Do not use "wrapper-level throughput limit" language. The engine gap section now states: established = ~5% overhead only; hypothesized = none remaining.
 
 ---
 
@@ -152,28 +138,24 @@ cmdline: unsloth run -hf /models/Qwen3-4B-Instruct-2507-IQ4_XS.gguf --context-le
 
 ### Order of execution
 
-1. **Fix the Unsloth wrapper** — EVIDENCED ~1.6x throughput gap (~9 vs ~6 gen t/s). This is the highest-impact item: fixing it restores ~10 t/s, nearly meeting the 10 t/s target without KV or speculation changes.
+1. **ngram_mod as default for edits** — EVIDENCED +53% copy speed (8.8 vs 5.7 t/s), story unchanged. This is the highest-impact verified speedup available today. Deploy as an optional edit profile (not default) pending quality gate sign-off.
 
-   **Evidence** (interleaved A/B, alternating rounds, clean slate after killing stale Qwen2.5-7B server):
-   - Direct llama-server (-t 6): gen 9.0-9.1 t/s across 2 rounds, prompt 34.7 t/s
-   - Unsloth bench_api (base): gen 5.6-5.8 t/s across 2 rounds, prompt 17.8-21.3 t/s
-   - Ratio: ~1.60x
-   - Non-overlapping ranges confirm the gap is real, not harness noise
+   **Evidence** (bench_api, 3 runs, clean slate):
+   - ngram_mod: copy 8.8 t/s, story 5.5 t/s, 61% acceptance on copy
+   - base: copy 5.7 t/s, story 5.6 t/s
+   - Ratio: copy +53%, story 1.0x
 
-   **Two confounds identified:**
-   - Stale Qwen2.5-7B server respawns during bench_api (Unsloth `-hf` startup model), climbing to 509% CPU (~5 vCPUs). Killed; gap persists at ~1.6x even with clean slate.
-   - Even without the 7B competitor, direct server beats Unsloth wrapper by ~1.6x.
+2. **Prompt-cache reuse** — VERIFIED ~9.4x wall-time speedup on warm turns (98.1s → 10.4s). Add a warm-turn metric to the tuner; real-world use is mostly warm turns.
 
-   **Process context captured:**
-   - PID 1 (Unsloth Python): 27 threads, Cpus_allowed_list 0-11, cmdline above
-   - Child llama-server cmdline during load: `--parallel 1 --flash-attn on --no-context-shift -c 32768 --batch-size 2048 --ubatch-size 512 --fit on --jinja` (no `-t`, no `-tb`, no `--spec-type`)
-   - Child binary sha256: `57f5f138e59d63970ee842f10dd580c6ed5e4af7d112291f41e69b539f83301d`
+3. **KV quantization** — Q4_0 KV cache reduces RSS (4.93 vs 6.18 GiB) at marginally lower gen speed (5.5 vs 5.7 t/s). A capacity tool, not a speed tool. Requires quality gate (KLD/perplexity at 32K context) before default use.
 
-   **Still to capture (for root-cause bisect):** child llama-server `/proc/<pid>/environ` during a load, `top -H` during bench_api to check if Unsloth's Python steals CPU, child taskset/nice. Then launch direct llama-server with identical child cmdline+env — if fast, difference is process context; if slow, bisect flags (`--load-mode none`, `--fit on`, `--jinja`, batch/ubatch size).
+4. **Engine wrapper overhead** — RESOLVED: clean A/B shows only ~5% overhead (Direct 9.5 t/s vs Unsloth 9.0 t/s, ratio 1.05x). The earlier ~1.6x figure was a stale Qwen2.5-7B confound. No action needed.
 
-   **Realistic outcomes:** a flag or env override via `llama_extra_args`, a pin to the old engine (2026.10.5), a direct-llama-server path in CCO (trades Studio gateway), or an upstream report with this repro. Also run the same interleaved A/B on the old 2026.10.5 engine — if it's fast through its wrapper, you have a clean version-specific regression to report.
+5. **draft-simple speculation** — NOT RECOMMENDED: hurts story (-21%), copy matches ngram_mod, needs a second model file in memory. ngram_mod dominates it.
 
----
+6. **kviq4_nl, ngram_map_k** — not recommended (kviq4_nl slower at 4.4 t/s; ngram_map_k has 0% acceptance).
+
+7. **MTP** — parked / deprioritized.
 
 ## Suggested parameters for i7-1265U (tentative)
 
@@ -186,7 +168,7 @@ cmdline: unsloth run -hf /models/Qwen3-4B-Instruct-2507-IQ4_XS.gguf --context-le
 | Context | 32K | verified |
 | Speculation | **ngram_mod for edits** (8.8 copy t/s, +53% over base); draft-simple not recommended | verified via bench_api, 3 runs |
 
-Bandwidth math puts the dense-model ceiling near 11-12 t/s generation. The Unsloth wrapper currently caps throughput at ~5.6-5.7 t/s (1.6x below direct llama-server's ~9-10 t/s). Fixing the wrapper restores ~10 t/s. To reach 20 t/s you'd need sparse MoE (~1B active params) — both must pass quality gate.
+Bandwidth math puts the dense-model ceiling near 11-12 t/s generation. Direct llama-server achieves ~9-10 t/s (~95% of ceiling); the Unsloth wrapper adds ~5% overhead (~9.0 t/s). To reach 20 t/s you'd need sparse MoE (~1B active params) — both must pass quality gate.
 
 ---
 

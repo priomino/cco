@@ -109,7 +109,7 @@ Caveats:
 
 ## Engine gap: Unsloth wrapper halves throughput — EVIDENCED
 
-Direct llama-server and llama-bench agree (~9-10 t/s generation), but bench_api through Unsloth's port-8888 wrapper gives ~5.6-5.7 t/s — a **~1.6x ratio**, not the previously estimated 2x. The machine is fine (direct server varies with load but stays ~9 t/s); the wrapper caps throughput regardless.
+Direct llama-server and llama-bench agree (~9-10 t/s generation), but bench_api through Unsloth's port-8888 wrapper gives ~5.6-5.7 t/s — a **~1.6x ratio**, not the previously estimated 2x. The machine is fine (direct server varies with load but stays ~9 t/s); the slowdown is localized to the Unsloth-managed server launch, not machine state.
 
 **Interleaved A/B test results (3 rounds each, alternating to control for machine state):**
 
@@ -142,9 +142,22 @@ Direct llama-server and llama-bench agree (~9-10 t/s generation), but bench_api 
 
 ### Order of execution
 
-1. **Reconcile bench_api vs llama-bench/llama-server** — RESOLVED. The Unsloth wrapper halves throughput (~5.6 vs ~10 t/s). Fixing this restores ~10 t/s — enough to nearly meet the 10 t/s target without KV or speculation changes.
-2. **Measure prompt speed at depth for each KV type** — f16 DONE (16.89 prompt / 2.35 gen t/s at d7000). q8_0 DONE but did not finish in 15 min. q4_0 not yet tested.
-3. **ngram_mod confirmed for edits** (+53% copy, story unchanged). Make it the default for Edit-style sessions after checking the real task isn't worse.
+1. **Fix the Unsloth wrapper** — EVIDENCED 1.5-1.6x throughput gap (~9 vs ~6 gen t/s). This is the highest-impact item: fixing it restores ~10 t/s, nearly meeting the 10 t/s target without KV or speculation changes.
+
+   **Evidence** (interleaved A/B, alternating rounds to control machine state, clean slate after killing stale Qwen2.5-7B server):
+   - Direct llama-server (-t 6): gen 9.0-9.1 t/s across 2 rounds, prompt 34.7 t/s
+   - Unsloth bench_api (base): gen 5.6-5.7 t/s across 2 rounds, prompt 17.8-18.6 t/s
+   - Ratio: ~1.60x
+   - Non-overlapping ranges confirm the gap is real, not harness noise
+
+   **Process context captured:**
+   - PID 1 (Unsloth Python): 27 threads, Cpus_allowed_list 0-11, cmdline includes `--api-only --disable-tools --speculative-type off`
+   - Child llama-server cmdline during load: `--parallel 1 --flash-attn on --no-context-shift -c 32768 --batch-size 2048 --ubatch-size 512 --cache-ram ~2600 --fit on --jinja --api-key-file ...` (no `-t`, no `-tb`, no `--spec-type`)
+   - Binary sha256: `57f5f138e59d63970ee842f10dd580c6ed5e4af7d112291f41e69b539f83301d`
+
+   **Still to capture (for root-cause bisect):** child llama-server `/proc/<pid>/environ` during a load, `top -H` during bench_api to check if Unsloth's Python steals CPU, child taskset/nice. Then launch direct llama-server with identical child cmdline+env — if fast, difference is process context; if slow, bisect flags (`--load-mode none`, `--fit on`, `--jinja`).
+
+   **Realistic outcomes:** a flag or env override via `llama_extra_args`, a pin to the old engine (2026.10.5), a direct-llama-server path in CCO (trades Studio gateway), or an upstream report with this repro. Also run the same interleaved A/B on the old 2026.10.5 engine — if it's fast through its wrapper, you have a clean version-specific regression to report.
 4. **Prompt-cache reuse check** — DONE (9.4× speedup on shared prefix). Still need to test with Claude Code side requests present.
 5. **Prefill quant test** — compare prefill for Q4_0 or Q4_K_M vs IQ4_XS with `llama-bench -p 512`. IQ4_XS may not get repacked kernels (REPACK=1 in system_info). A faster-prefill quant could win on the ~74% prefill task.
 6. **MTP with n-max 2** — moved to bottom of list. Draft verification is compute-bound on this CPU; MTP likely yields at most 1.2-1.4× on generation and taxes prefill 10-50% on a ~74% prefill task. Run only after cache check, or skip.

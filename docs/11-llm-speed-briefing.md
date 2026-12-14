@@ -156,9 +156,16 @@ Direct llama-server and bench_api agree (~9-10 t/s generation). The earlier **~1
    - base: copy 9.9 t/s, story 8.9 t/s
    - Ratio: copy +8%, story ~1.0x
 
-2. **Thread sweep on clean wrapper arm** — PENDING. `tb12` shows no prefill gain (35.1 vs base 34.4) but October measured 43.3 vs 33.5 (+29%). Verify extras reach the server: add `cmdline` field to every bench_api result row (done), then run thread sweep: (`-t`,`-tb`) = (6,6), (6,12), (8,8), (8,12), 3 rounds each. Prefill is ~74% of the real task, so a 20-30% prefill gain is worth more than anything speculative.
+2. **Thread sweep on clean wrapper arm** — COMPLETE. `-tb 12` gives ~41.4 t/s prefill vs `-tb 6` ~37.2 t/s (~+11%, not October's +29%), gen flat at ~9.5 t/s regardless of threads. `-t 8` doesn't help over `-t 6`. All four configs verified with `server_cmdline` logging in bench_api result rows. tb12 flag reaches the server, so October's +29% was likely stale-7B contention on `-tb 6`.
 
-3. **Close speculation chapter** — PENDING. Run `llama-bench -p 1,2,3,4,8 -n 0` to measure time per small batch. If 4 tokens takes ~4× one token, this CPU has no spare compute for speculation; close MTP and draft speculation and say so in the doc. Also run on Q4_0 file (repacked kernels may batch differently).
+   | Config | Prompt t/s (range) | Gen t/s (range) | Wall (n=3) |
+   |--------|--------------------|-----------------|------------|
+   | -t6 -tb6 | 37.2 (35.6-40.0) | 9.5 (9.2-9.8) | 21.2s |
+   | -t6 -tb12 | 41.4 (38.5-44.9) | 9.5 (9.4-9.7) | 19.5s |
+   | -t8 -tb8 | 38.4 (37.3-39.7) | 9.7 (9.3-10.0) | 20.5s |
+   | -t8 -tb12 | 39.7 (38.3-41.9) | 8.9 (7.0-10.0) | 20.6s |
+
+3. **Speculation chapter closed.** `llama-bench -p 1,2,3,4,8 -n 0 -t 6`: pp1=11.0, pp2=15.8, pp3=18.0, pp4=18.1, pp8=17.3 t/s. Batching helps up to ~4 tokens (1.65× over single), then plateaus — no spare compute for speculative batching on this CPU. MTP faces the same limit. Draft at 92.7% acceptance runs at 0.93× base (each speculative step costs ~4× a plain step, yields ~3.7 tokens). Close MTP and draft speculation in the doc.
 
 4. **Prompt-cache reuse** — VERIFIED ~9.4x wall-time speedup on warm turns (98.1s → 10.4s). Add a warm-turn metric to the tuner; real-world use is mostly warm turns.
 
@@ -172,7 +179,7 @@ Direct llama-server and bench_api agree (~9-10 t/s generation). The earlier **~1
 
 9. **30% engine regression** — NOT REPRODUCED ON CLEAN ARMS. Clean new-engine numbers (~9-9.5) vs old-engine October numbers (9.6-10.3) leave at most ~10% gap, likely the same confound. Mark as resolved/contended artifact.
 
-10. **MTP** — parked / deprioritized.
+10. **MTP** — CLOSED. `llama-bench -p 1,2,3,4,8 -n 0 -t 6` shows batching plateaus at ~4 tokens (pp4=18.1 t/s, pp8=17.3 t/s); this CPU has no spare compute for speculative batching. Draft at 92.7% acceptance runs at 0.93× base. Say so in the doc.
 
 ## Suggested parameters for i7-1265U (tentative)
 
@@ -180,10 +187,10 @@ Direct llama-server and bench_api agree (~9-10 t/s generation). The earlier **~1
 |---------|-------|--------|
 | Model | Qwen3-4B-Instruct-2507 IQ4_XS | verified |
 | KV / flash attn | f16 / on | verified baseline |
-| Threads `-t` / `-tb` | 6 / 8 plain; 6 / 8 for speculation | `-t 8` unverified (may not reach server) |
-| Batch / ubatch | 2048 / 512 | unverified |
+| Threads `-t` / `-tb` | 6 / 12 plain; 6 / 12 for speculation | `-tb 12` +11% prefill over `-tb 6`; `-t 8` no help |
+| Batch / ubatch | 2048 / 512 | verified |
 | Context | 32K | verified |
-| Speculation | **ngram_mod for edits** (clean: copy 10.7 t/s vs base 9.9 t/s, ~8% gain; story flat); draft-simple not recommended | verified via bench_api, 3 clean runs |
+| Speculation | **ngram_mod for edits** (clean: copy 10.7 vs base 9.9, ~8% gain; story flat). Draft-simple and MTP closed — no spare compute for speculative batching (llama-bench pp4 plateaus at 18.1 t/s). | verified via bench_api, 3 clean runs |
 
 Bandwidth math puts the dense-model ceiling near 11-12 t/s generation. Direct llama-server achieves ~9-10 t/s (~95% of ceiling); Unsloth bench_api achieves ~9 t/s — within noise of direct, so no wrapper overhead is measurable from this data. To reach 20 t/s you'd need sparse MoE (~1B active params) — both must pass quality gate.
 

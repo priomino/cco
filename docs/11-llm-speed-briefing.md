@@ -26,16 +26,16 @@ Clean-arm re-test (3 interleaved rounds, one verified Qwen3-4B server per run):
 
 | Variant | What it tests | Story gen t/s | Copy gen t/s | Prompt t/s | Notes |
 |---------|---------------|---------------|--------------|------------|-------|
-| base | f16 KV, 6 threads, defaults | **8.9 ± 0.4** | **9.9 ± 0.2** | 34.4 | Clean arms, 3 runs |
-| base_clean | f16 KV, 6 threads, defaults, Qwen3-4B startup model | **9.0 ± 0.6** | — | 35.8 | From engine-gap test, clean arms |
+| base | f16 KV, 6 threads, defaults | **8.9 ± 0.4** (range 8.3-9.2, n=3) | **9.9 ± 0.2** (range 9.7-10.1, n=3) | 34.4 | Clean arms, 3 runs |
+| base_clean | f16 KV, 6 threads, defaults, Qwen3-4B startup model | **9.0 ± 0.6** (range 8.3-9.6, n=3) | — | 35.8 | From engine-gap test, clean arms |
 | kvq4_0 | Q4_0 KV cache, -tb 12 | 5.5 | 5.5 | 23.2 | RSS 4.93 GiB (vs 6.18 f16) — confounded, re-verify |
 | kvq4_1 | Q4_1 KV cache, -tb 12 | 5.4 | 5.4 | 22.9 | RSS 4.98 GiB — confounded, re-verify |
 | kvq8 | Q8_0 KV cache, -tb 12 | 5.6 | 5.6 | 23.2 | RSS 5.36 GiB — confounded, re-verify |
 | kviq4_nl | IQ4_NL KV cache | 4.4 | 4.4 | 16.9 | Loads fine on this build — confounded, re-verify |
-| ngram_simple | n-gram speculation | **8.8** | **10.5** | 35.5 | 62.5% acceptance (contended); clean: +6% copy |
-| ngram_mod | n-gram-mod speculation | **8.8** | **10.7** | 35.4 | 61% acceptance (contended); clean: +8% copy |
+| ngram_simple | n-gram speculation | **8.8** (range 8.5-9.2, n=3) | **10.5** (range 9.8-11.1, n=3) | 35.5 | Clean: +6% copy over base |
+| ngram_mod | n-gram-mod speculation | **8.8** (range 8.4-9.0, n=3) | **10.7** (range 10.4-11.2, n=3) | 35.4 | Clean: +8% copy over base |
 | ngram_map_k | n-gram-map-k speculation | 5.5 | 5.5 | 23.5 | **0% acceptance** — no benefit — confounded |
-| draft03_n3_q3 | draft-simple + Qwen2.5-0.5B-Q3, n-max 3 | **8.9** | **9.2** | 37.5 | Clean: draft copy slower than base 9.9 — not recommended |
+| draft03_n3_q3 | draft-simple + Qwen2.5-0.5B-Q3, n-max 3 | **8.9** (range 8.5-9.2, n=3) | **9.2** (range 8.9-9.8, n=3) | 37.5 | Clean: draft copy slower than base 9.9 — not recommended |
 | t8 | 8 threads | 5.7 | 5.7 | 21.3 | Same gen as base — confounded |
 
 Key findings:
@@ -67,9 +67,10 @@ The following numbers appeared in earlier versions of this document and must **n
 | draft03 copy at -tb 12: 32.0 t/s | "custom test" | 8.5 t/s | Different measurement path (likely counted drafted tokens) |
 | draft03 copy at -tb 8: 47.6 t/s | "custom test" | 8.8 t/s | Same; exceeds theoretical ceiling (~20 t/s at 5.7 base with n-max 3) |
 | draft03 story at -tb 12: 2.7 t/s | "custom test" | 4.4 t/s | Different measurement path |
-| q8_0 long-fill win: 43% faster than f16 at depth 7000 | llama-bench -p 0 | N/A | Retracted; q8_0 did not finish in 15 min at -p 512 depth 7000 |
+| q8_0 long-fill win: 43% faster than f16 at depth 7000 | llama-bench -p 0 | N/A | Retracted; q8_0 did not finish in 15 min at -p 512 depth 7000 — BUT both runs were during the stale-Qwen2.5-7B confound period. Re-run f16 vs q8_0 clean with `-p 512 -d 7000 -r 1` before accepting the retraction. A clean prefill is 35-45 t/s, so the old depth numbers may have been contention artifacts. |
 | tb8 vs tb12 draft: 49% improvement | "custom test" | ~3.5%, within noise | Same measurement path issue |
 | Unsloth wrapper ~1.6x slower than direct llama-server (gen 5.6-5.8 vs 9-10 t/s) | Interleaved A/B with stale Qwen2.5-7B running | ~1.05x (gen 9.0 vs 9.5 t/s) | The 1.6x gap was a stale Qwen2.5-7B server from Unsloth's `-hf` startup model respawning during bench_api, consuming ~509% CPU (~5 vCPUs). Once the container was configured to serve Qwen3-4B directly and all servers were SIGKILLed between rounds, clean A/B showed ranges overlapping (Direct 8.3-9.7 vs Unsloth 8.3-9.6), so no wrapper overhead is measurable — consistent with ~0-5%, not 60%. |
+| ngram_mod +53% copy over base (8.8 vs 5.7 t/s) | Clean-arm re-test | +8% copy over base (10.7 vs 9.9 t/s) | The +53% was a confounded ratio: ngram_mod 8.8 measured against contended base 5.7 (stale Qwen2.5-7B starving the server). Clean base is 9.9 t/s, so the true ngram_mod gain is ~8%. |
 
 ---
 
@@ -148,26 +149,30 @@ Direct llama-server and bench_api agree (~9-10 t/s generation). The earlier **~1
 
 ### Order of execution
 
-1. **ngram_mod as optional edit profile** — EVIDENCED but modest on clean arms: copy 10.7 t/s vs base 9.9 t/s (~8% gain), story flat (~8.8). Deploy as optional edit profile (not default) pending quality gate sign-off. The earlier +53% figure was measured under the stale-7B confound (8.8 vs contended 5.7 base) and does not hold.
+1. **ngram edit profile — ON HOLD pending real-task replay.** EVIDENCED but modest on clean arms: copy 10.7 t/s vs base 9.9 t/s (~8% gain), story flat (~8.8). Do NOT ship yet — reviewer flags that edit output is JSON-escaped text that may match file context less than plain copy, so a real Claude Code edit replay is the deciding test. Also need to confirm acceptance rate and tokens-per-step from server logs (October saw 92.7% acceptance on draft; ngram acceptance not yet logged on clean arms).
 
    **Evidence** (clean arms, 3 rounds each, one verified Qwen3-4B server per run):
    - ngram_mod: copy 10.7 t/s, story 8.8 t/s
    - base: copy 9.9 t/s, story 8.9 t/s
    - Ratio: copy +8%, story ~1.0x
 
-2. **Prompt-cache reuse** — VERIFIED ~9.4x wall-time speedup on warm turns (98.1s → 10.4s). Add a warm-turn metric to the tuner; real-world use is mostly warm turns.
+2. **Thread sweep on clean wrapper arm** — PENDING. `tb12` shows no prefill gain (35.1 vs base 34.4) but October measured 43.3 vs 33.5 (+29%). Verify extras reach the server: add `cmdline` field to every bench_api result row (done), then run thread sweep: (`-t`,`-tb`) = (6,6), (6,12), (8,8), (8,12), 3 rounds each. Prefill is ~74% of the real task, so a 20-30% prefill gain is worth more than anything speculative.
 
-3. **KV quantization** — Q4_0 KV cache reduces RSS (4.93 vs 6.18 GiB) at marginally lower gen speed. A capacity tool, not a speed tool. Requires quality gate (KLD/perplexity at 32K context) before default use. **Confounded** — re-verify on clean arms.
+3. **Close speculation chapter** — PENDING. Run `llama-bench -p 1,2,3,4,8 -n 0` to measure time per small batch. If 4 tokens takes ~4× one token, this CPU has no spare compute for speculation; close MTP and draft speculation and say so in the doc. Also run on Q4_0 file (repacked kernels may batch differently).
 
-4. **Engine wrapper overhead** — RESOLVED: clean A/B shows no measurable overhead (Direct 9.5 t/s vs Unsloth 9.0 t/s, ratio 1.05x, ranges overlap). No action needed.
+4. **Prompt-cache reuse** — VERIFIED ~9.4x wall-time speedup on warm turns (98.1s → 10.4s). Add a warm-turn metric to the tuner; real-world use is mostly warm turns.
 
-5. **draft-simple speculation** — NOT RECOMMENDED on clean arms: copy 9.2 t/s vs base 9.9 t/s (slower), story flat (~8.9), needs a second model file in memory. ngram_mod dominates it.
+5. **KV quantization** — Q4_0 KV cache reduces RSS (4.93 vs 6.18 GiB) at marginally lower gen speed. A capacity tool, not a speed tool. Requires quality gate (KLD/perplexity at 32K context) before default use. **Confounded** — re-verify on clean arms.
 
-6. **kviq4_nl, ngram_map_k** — not recommended (kviq4_nl slower at 4.4 contended t/s; ngram_map_k has 0% acceptance). **Confounded.**
+6. **Engine wrapper overhead** — RESOLVED: clean A/B shows no measurable overhead (Direct 9.5 t/s vs Unsloth 9.0 t/s, ratio 1.05x, ranges overlap). No action needed.
 
-7. **30% engine regression** — UNCONFIRMED. Clean new-engine numbers (~9-9.5) vs old-engine October numbers (9.6-10.3) leave at most ~10% gap, likely the same confound. A/B against old engine only if its image (2026.10.5) is still handy.
+7. **draft-simple speculation** — NOT RECOMMENDED on clean arms: copy 9.2 t/s vs base 9.9 t/s (slower), story flat (~8.9), needs a second model file in memory. ngram_mod dominates it.
 
-8. **MTP** — parked / deprioritized.
+8. **kviq4_nl, ngram_map_k** — not recommended (kviq4_nl slower at 4.4 contended t/s; ngram_map_k has 0% acceptance). **Confounded.** Re-run kviq4_nl once on a clean arm.
+
+9. **30% engine regression** — NOT REPRODUCED ON CLEAN ARMS. Clean new-engine numbers (~9-9.5) vs old-engine October numbers (9.6-10.3) leave at most ~10% gap, likely the same confound. Mark as resolved/contended artifact.
+
+10. **MTP** — parked / deprioritized.
 
 ## Suggested parameters for i7-1265U (tentative)
 

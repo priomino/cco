@@ -117,6 +117,23 @@ def newest_log():
     return max(files, key=os.path.getmtime) if files else None
 
 
+def server_cmdline():
+    """Return the cmdline of the running llama-server child process, if any."""
+    try:
+        for p in os.listdir("/proc"):
+            if not p.isdigit():
+                continue
+            try:
+                cmd = open("/proc/%s/cmdline" % p, "rb").read().replace(b"\0", b" ").decode("utf-8", "replace")
+            except Exception:
+                continue
+            if "/llama-server " in cmd and "llama-server" in cmd:
+                return cmd.strip()[:200]
+    except Exception:
+        pass
+    return "?"
+
+
 def applied(log):
     txt = open(log, errors="replace").read()
 
@@ -126,7 +143,7 @@ def applied(log):
     spec = re.search(r"(?i)((?:speculative|spec-type|spec_type|ngram|draft)[^\n]{0,110})", txt)
     return {"threads": first(r"n_threads = (\d+) \(n_threads_batch = (\d+)\)", 1),
             "threads_batch": first(r"n_threads = (\d+) \(n_threads_batch = (\d+)\)", 2),
-            "n_batch": first(r"n_batch\s*=\s*(\d+)"), "n_ubatch": first(r"n_ubatch\s*=\s*(\d+)"),
+            "n_batch": first(r"n_batch\s*=\s*(\d+)"), "n_ubatch": first(r"n_ubatch\s*=\s(\d+)"),
             "kv_k": first(r"K \((\w+)\)"), "slots": first(r"n_slots = (\d+)"),
             "spec": spec.group(1).strip()[:110] if spec else "-"}
 
@@ -260,6 +277,7 @@ def main():
                 else:
                     print("  copy %d: no timing lines in the log" % i, flush=True)
         res = {"variant": name, "load_s": round(secs, 1), "applied": ap, "check": "ok" if not bad else "; ".join(bad),
+               "cmdline": server_cmdline(),
                "story_prompt_tps": round(avg(story, "prompt_tps"), 2), "story_gen_tps": round(avg(story, "gen_tps"), 2),
                "copy_gen_tps": round(avg(copy, "gen_tps"), 2)}
         print("  RESULT %s: story prompt %.1f / gen %.1f t/s; copy gen %.1f t/s" % (name, res["story_prompt_tps"], res["story_gen_tps"], res["copy_gen_tps"]), flush=True)

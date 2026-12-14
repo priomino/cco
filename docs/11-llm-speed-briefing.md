@@ -122,15 +122,17 @@ Direct llama-server and bench_api agree (~9-10 t/s generation). The earlier **~1
 | Direct llama-server (-t 6) | 9.3-9.7 (mean 9.5) | 36.8 |
 | Unsloth bench_api (base) | 8.3-9.6 (mean 9.0) | 35.8 |
 
-**Ratio: 1.05x** — essentially noise/overhead. The wrapper adds at most ~5% overhead, not 60%.
+**Ratio: 1.05x** — essentially noise/overhead. No measurable wrapper overhead (within noise, about 5%), not 60%.
 
 **Two confounds identified during investigation:**
 1. **Stale Qwen2.5-7B server respawns during bench_api** — Unsloth spawns Qwen2.5-7B at startup (`-hf` flag on PID 1), then bench_api loads Qwen3-4B through the API. Both servers run simultaneously and compete for CPU. Appears only on wrapper arm; direct server is immune. One monitored run saw it climb from 35% to **509% CPU** (~5 of 12 vCPUs).
 2. **Zombie llama-server processes** (`<defunct>`) linger after `pkill`, requiring SIGKILL + retry logic in test harnesses.
 
-**Conclusion:** There is **no wrapper-level throughput limit** to fix. The ~5% overhead is inherent to running llama-server as a child process under Unsloth's Python wrapper vs a direct process. No flag/env override, engine pin, or direct-llama-server path is needed to close a gap that doesn't exist.
+**Conclusion:** There is **no wrapper-level throughput limit** to fix. The two tables overlap within noise (8.3-9.6 vs 9.3-9.7), so any wrapper overhead is unmeasurable from this data — consistent with ~0-5%. No flag/env override, engine pin, or direct-llama-server path is needed to close a gap that doesn't exist.
 
-**Reviewer guidance applied:** Do not report "Fix the Unsloth wrapper" as a priority. Do not use "wrapper-level throughput limit" language. The engine gap section now states: established = ~5% overhead only; hypothesized = none remaining.
+**Reviewer guidance applied:** Do not report "Fix the Unsloth wrapper" as a priority. Do not use "wrapper-level throughput limit" language. The engine gap section now states: established = no measurable overhead (within noise); hypothesized = none remaining.
+
+**Product bug:** An idle stale 7B can use ~47% CPU and respawn next to the loaded model. Unsloth spawns Qwen2.5-7B at startup (`-hf` flag on PID 1), then bench_api loads Qwen3-4B through the API. If the startup model differs from the profile's model, users may get a second lingering server. A normal CCO start (`Ensure-CcoEngine` then `Apply-CcoProfile`) should end with exactly one llama-server — either start the container with the profile's model, or add a process-count assertion to engine start and to bench_api, logging the served model and CPU% in every result row.
 
 ---
 
@@ -138,24 +140,23 @@ Direct llama-server and bench_api agree (~9-10 t/s generation). The earlier **~1
 
 ### Order of execution
 
-1. **ngram_mod as default for edits** — EVIDENCED +53% copy speed (8.8 vs 5.7 t/s), story unchanged. This is the highest-impact verified speedup available today. Deploy as an optional edit profile (not default) pending quality gate sign-off.
+1. **Re-take variant tables on clean setup** (prerequisite for everything below). Earlier ngram/draft/KV numbers were measured with a contended base (5.7 t/s vs clean ~9). Re-run 3 interleaved rounds, one verified server per run, covering base, `-tb 12`, ngram_simple, ngram_mod, q8_0 KV, and draft03_n3_q3 once. Expect ngram copy to land higher relative to clean base (~13-15 on code per October data).
 
-   **Evidence** (bench_api, 3 runs, clean slate):
-   - ngram_mod: copy 8.8 t/s, story 5.5 t/s, 61% acceptance on copy
-   - base: copy 5.7 t/s, story 5.6 t/s
-   - Ratio: copy +53%, story 1.0x
+2. **ngram_mod as optional edit profile** — EVIDENCED +53% copy speed (8.8 vs 5.7 contended base, story unchanged) but the ratio is measured under the stale-7B confound; re-verify copy ratio on clean arms before deploying. Deploy as optional edit profile (not default) pending quality gate sign-off.
 
-2. **Prompt-cache reuse** — VERIFIED ~9.4x wall-time speedup on warm turns (98.1s → 10.4s). Add a warm-turn metric to the tuner; real-world use is mostly warm turns.
+3. **Prompt-cache reuse** — VERIFIED ~9.4x wall-time speedup on warm turns (98.1s → 10.4s). Add a warm-turn metric to the tuner; real-world use is mostly warm turns.
 
-3. **KV quantization** — Q4_0 KV cache reduces RSS (4.93 vs 6.18 GiB) at marginally lower gen speed (5.5 vs 5.7 t/s). A capacity tool, not a speed tool. Requires quality gate (KLD/perplexity at 32K context) before default use.
+4. **KV quantization** — Q4_0 KV cache reduces RSS (4.93 vs 6.18 GiB) at marginally lower gen speed (5.5 vs 5.7 contended t/s). A capacity tool, not a speed tool. Requires quality gate (KLD/perplexity at 32K context) before default use. **Confounded** — re-verify on clean arms.
 
-4. **Engine wrapper overhead** — RESOLVED: clean A/B shows only ~5% overhead (Direct 9.5 t/s vs Unsloth 9.0 t/s, ratio 1.05x). The earlier ~1.6x figure was a stale Qwen2.5-7B confound. No action needed.
+5. **Engine wrapper overhead** — RESOLVED: clean A/B shows no measurable overhead (Direct 9.5 t/s vs Unsloth 9.0 t/s, ratio 1.05x, ranges overlap). No action needed.
 
-5. **draft-simple speculation** — NOT RECOMMENDED: hurts story (-21%), copy matches ngram_mod, needs a second model file in memory. ngram_mod dominates it.
+6. **30% engine regression** — UNCONFIRMED. Clean new-engine numbers (~9-9.5) vs old-engine October numbers (9.6-10.3) leave at most ~10% gap, likely the same confound. A/B against old engine only if its image (2026.10.5) is still handy.
 
-6. **kviq4_nl, ngram_map_k** — not recommended (kviq4_nl slower at 4.4 t/s; ngram_map_k has 0% acceptance).
+7. **draft-simple speculation** — NOT RECOMMENDED: hurts story (-21%), copy matches ngram_mod, needs a second model file in memory. ngram_mod dominates it. **Confounded.**
 
-7. **MTP** — parked / deprioritized.
+8. **kviq4_nl, ngram_map_k** — not recommended (kviq4_nl slower at 4.4 t/s; ngram_map_k has 0% acceptance). **Confounded.**
+
+9. **MTP** — parked / deprioritized.
 
 ## Suggested parameters for i7-1265U (tentative)
 
@@ -168,7 +169,7 @@ Direct llama-server and bench_api agree (~9-10 t/s generation). The earlier **~1
 | Context | 32K | verified |
 | Speculation | **ngram_mod for edits** (8.8 copy t/s, +53% over base); draft-simple not recommended | verified via bench_api, 3 runs |
 
-Bandwidth math puts the dense-model ceiling near 11-12 t/s generation. Direct llama-server achieves ~9-10 t/s (~95% of ceiling); the Unsloth wrapper adds ~5% overhead (~9.0 t/s). To reach 20 t/s you'd need sparse MoE (~1B active params) — both must pass quality gate.
+Bandwidth math puts the dense-model ceiling near 11-12 t/s generation. Direct llama-server achieves ~9-10 t/s (~95% of ceiling); Unsloth bench_api achieves ~9 t/s — within noise of direct, so no wrapper overhead is measurable from this data. To reach 20 t/s you'd need sparse MoE (~1B active params) — both must pass quality gate.
 
 ---
 

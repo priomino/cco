@@ -107,23 +107,26 @@ Caveats:
 
 ---
 
-## Engine gap: 53% (llama-bench vs bench_api) — investigation in progress
+## Engine gap: 53% (llama-bench vs bench_api) — RESOLVED
 
-llama-bench depth-0 f16 gives **11.44 t/s**, but bench_api on the same engine gives **5.6 t/s** — a ~51% gap.
+llama-bench depth-0 f16 gives **11.44 t/s**, direct llama-server gives **9.6-10.2 t/s**, but bench_api through Unsloth gives **5.6 t/s** — a ~46% gap caused by the Unsloth wrapper, not the engine or machine.
 
-Finding from reading the running llama-server's cmdline (PID 61 inside the container, after clean restart):
+Evidence:
+- **Direct llama-server at -t 6**: 9.61 gen t/s, 41.1 prompt t/s (story prompt, same prompt as bench_api)
+- **Direct llama-server at -t 8**: 10.21 gen t/s, 45.3 prompt t/s
+- **bench_api base (Unsloth wrapper)**: 5.6 gen t/s, 20.2 prompt t/s
+- **llama-bench at -t 8**: 10.9 gen t/s, 38.4 prompt t/s
 
+Direct server and llama-bench agree (~10 t/s), but Unsloth's port-8888 wrapper halves throughput. Both generation AND prefill are halved (41 → 20 prompt t/s), which is a wrapper-level throughput limit, not a thread-count issue.
+
+The running Unsloth server cmdline (PID 61, clean restart):
 ```
 --parallel 1 --flash-attn on --no-context-shift -c 32768 --cache-ram 2253 --fit on --jinja
 --api-key-file /home/cco/.unsloth/studio/auth/llama_api_key_...
 ```
+No `-t`, no `-tb`, no `--spec-type` — defaults apply. Unclear if Unsloth passes explicit thread counts to llama-server or relies on defaults.
 
-Notable: **no `-t`** (defaults to system thread count), **no `-tb`**, **no `--spec-type`** (spec off). llama-bench ran at `-t 8`. On a 4P+8E chip, `-t 6` vs `-t 8` can explain part of the gap.
-
-**Next steps to close the gap:**
-1. Read `/proc/<pid>/cmdline` for the llama-server that bench_api actually connects to (port 8888 wrapper), compare `-t`, `-tb`, `-fa`, `--spec-type` against llama-bench's `-t 8`.
-2. Check how bench_api computes gen t/s — whether it divides tokens by wall time including prefill, vs the server's own `predicted_per_second`.
-3. Launch llama-server directly (outside Unsloth) with explicit flags and hit it with the same story prompt. If ~11 t/s, the Unsloth wrapper is the regression. If ~5.4 t/s, look at model/build.
+**Conclusion:** the regression is in Unsloth's serving wrapper (llama-server launch path, request batching, or slot management), not in llama.cpp kernels. Fixing this would restore ~10 t/s generation — enough to nearly meet the 10 t/s target without any KV or speculation changes.
 
 ---
 
@@ -131,12 +134,12 @@ Notable: **no `-t`** (defaults to system thread count), **no `-tb`**, **no `--sp
 
 ### Order of execution
 
-1. **Reconcile bench_api vs llama-bench/llama-server** — PARTIALLY DONE. Draft contradictions resolved. Engine gap still open: llama-bench depth-0 = 11.44 t/s vs bench_api = 5.6 t/s (~51% gap, serving path suspected). Need to read the port-8888 wrapper's flags.
+1. **Reconcile bench_api vs llama-bench/llama-server** — RESOLVED. The Unsloth wrapper halves throughput (~5.6 vs ~10 t/s). Fixing this restores ~10 t/s — enough to nearly meet the 10 t/s target without KV or speculation changes.
 2. **Measure prompt speed at depth for each KV type** — f16 DONE (16.89 prompt / 2.35 gen t/s at d7000). q8_0 DONE but did not finish in 15 min. q4_0 not yet tested.
 3. **ngram_mod confirmed for edits** (+53% copy, story unchanged). Make it the default for Edit-style sessions after checking the real task isn't worse.
 4. **Prompt-cache reuse check** — DONE (9.4× speedup on shared prefix). Still need to test with Claude Code side requests present.
 5. **Prefill quant test** — compare prefill for Q4_0 or Q4_K_M vs IQ4_XS with `llama-bench -p 512`. IQ4_XS may not get repacked kernels (REPACK=1 in system_info). A faster-prefill quant could win on the ~74% prefill task.
-6. **MTP with n-max 2** — moved to bottom of list. Draft verification is compute-bound on this CPU; MTP likely yields at most 1.2-1.4× on generation and taxes prefill 10-50% on a ~74% prefill task. Run only after cache check and gap check, or skip.
+6. **MTP with n-max 2** — moved to bottom of list. Draft verification is compute-bound on this CPU; MTP likely yields at most 1.2-1.4× on generation and taxes prefill 10-50% on a ~74% prefill task. Run only after cache check, or skip.
 7. **Qwen3-0.6B Q4 draft** — PENDING, only if cache reuse confirmed.
 8. **TBQ3_0 / TBQ4_0 — skip** — PR closed by maintainer for lack of evidence.
 
@@ -153,7 +156,7 @@ Notable: **no `-t`** (defaults to system thread count), **no `-tb`**, **no `--sp
 | Context | 32K | verified |
 | Speculation | **ngram_mod for edits** (8.8 copy t/s, +53% over base); draft-simple not recommended | verified via bench_api, 3 runs |
 
-Bandwidth math puts the dense-model ceiling near 11-12 t/s generation. To reach 20 t/s you'd need sparse MoE (~1B active params) or successful MTP — both must pass quality gate.
+Bandwidth math puts the dense-model ceiling near 11-12 t/s generation. The Unsloth wrapper currently caps throughput at ~5.6 t/s; fixing it restores ~10 t/s (direct llama-server measured 9.6-10.2). To reach 20 t/s you'd need sparse MoE (~1B active params) — both must pass quality gate.
 
 ---
 

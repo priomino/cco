@@ -37,6 +37,11 @@ Clean-arm re-test (3 interleaved rounds, one verified Qwen3-4B server per run):
 | ngram_map_k | n-gram-map-k speculation | 5.5 | 5.5 | 23.5 | **0% acceptance** — no benefit — confounded |
 | draft03_n3_q3 | draft-simple + Qwen2.5-0.5B-Q3, n-max 3 | **8.9** (range 8.5-9.2, n=3) | **9.2** (range 8.9-9.8, n=3) | 37.5 | Clean: draft copy slower than base 9.9 — not recommended |
 | t8 | 8 threads | 5.7 | 5.7 | 21.3 | Same gen as base — confounded |
+| t6_tb6 | f16 KV, -t6 -tb6 | 37.2 | 9.3 | 38.4 | Clean thread grid this session |
+| t6_tb12 | f16 KV, -t6 -tb12 | 37.2 | 9.0 | 37.2 | Clean thread grid this session |
+| t8_tb8 | f16 KV, -t8 -tb8 | 42.2 | 10.2 | 42.2 | Clean thread grid this session |
+| t8_tb10 | f16 KV, -t8 -tb10 | 41.4 | 10.1 | 41.4 | Clean thread grid this session |
+| t8_tb12 | f16 KV, -t8 -tb12 | 43.5 | 10.2 | 43.5 | Clean thread grid this session |
 
 Key findings:
 
@@ -50,7 +55,7 @@ Key findings:
 
 5. **ngram_map_k** has **0% acceptance** — no benefit. **Confounded.**
 
-6. **t8 (8 threads) doesn't improve generation** — still 5.7 contended t/s. **Confounded.**
+6. **t8 (8 threads) doesn't improve generation** — still 5.7 contended t/s. **Confounded.** Clean-arm runs this session show `-t 8` improves prefill to 42-43 t/s vs 37-38 at `-t 6`, with gen flat at 9-10 t/s regardless. Recommend `-t 8` (or `-t 8 -tb 10`) as the default thread pair.
 
 7. **Memory is misleading** — RSS at short fill undercounts a 32K allocation because untouched KV pages aren't resident. Measure peak memory (cgroup or `docker stats`) after filling the context.
 
@@ -88,8 +93,8 @@ Test: `llama-bench -m /models/Qwen3-4B-Instruct-2507-IQ4_XS.gguf -p 512 -n 128 -
 
 | KV type | Prompt t/s @ d7000 | Gen t/s @ d7000 | Notes |
 |---------|-------------------|-----------------|-------|
-| f16 | 16.89 | 2.35 | Confirmed |
-| q8_0 | — | — | Did not finish in 15 min |
+| f16 | 16.89 | 2.35 | Confirmed; re-verified clean this session: 16.69 ± 0.15 prompt, 2.32 ± 0.09 gen |
+| q8_0 | — | — | Did not finish in 15 min at depth 7000 (ran during stale-Qwen2.5-7B confound). Re-run clean pending (next-steps item 4). |
 
 **Interpretation:** f16 prompt at depth is 16.89 t/s vs 20.2 t/s at depth 0 (from bench_api base_clean). Generation drops to 2.35 t/s at depth 7000 on f16 (llama-bench micro-benchmark, not comparable to short-output bench_api gen).
 

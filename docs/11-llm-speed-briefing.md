@@ -67,7 +67,7 @@ The following numbers appeared in earlier versions of this document and must **n
 | draft03 copy at -tb 12: 32.0 t/s | "custom test" | 8.5 t/s | Different measurement path (likely counted drafted tokens) |
 | draft03 copy at -tb 8: 47.6 t/s | "custom test" | 8.8 t/s | Same; exceeds theoretical ceiling (~20 t/s at 5.7 base with n-max 3) |
 | draft03 story at -tb 12: 2.7 t/s | "custom test" | 4.4 t/s | Different measurement path |
-| q8_0 long-fill win: 43% faster than f16 at depth 7000 | llama-bench -p 0 | N/A | Retracted; q8_0 did not finish in 15 min at -p 512 depth 7000 — BUT both runs were during the stale-Qwen2.5-7B confound period. Re-run f16 vs q8_0 clean with `-p 512 -d 7000 -r 1` before accepting the retraction. A clean prefill is 35-45 t/s, so the old depth numbers may have been contention artifacts. |
+| q8_0 long-fill win: 43% faster than f16 at depth 7000 | llama-bench -p 0 | N/A | Retracted; q8_0 did not finish in 15 min at -p 512 depth 7000 — both runs during the stale-Qwen2.5-7B confound period. Re-run f16 vs q8_0 clean with `-p 512 -d 7000 -r 1` (next-steps item 4). A clean prefill is 35-45 t/s, so the old depth numbers may have been contention artifacts. |
 | tb8 vs tb12 draft: 49% improvement | "custom test" | ~3.5%, within noise | Same measurement path issue |
 | Unsloth wrapper ~1.6x slower than direct llama-server (gen 5.6-5.8 vs 9-10 t/s) | Interleaved A/B with stale Qwen2.5-7B running | ~1.05x (gen 9.0 vs 9.5 t/s) | The 1.6x gap was a stale Qwen2.5-7B server from Unsloth's `-hf` startup model respawning during bench_api, consuming ~509% CPU (~5 vCPUs). Once the container was configured to serve Qwen3-4B directly and all servers were SIGKILLed between rounds, clean A/B showed ranges overlapping (Direct 8.3-9.7 vs Unsloth 8.3-9.6), so no wrapper overhead is measurable — consistent with ~0-5%, not 60%. |
 | ngram_mod +53% copy over base (8.8 vs 5.7 t/s) | Clean-arm re-test | +8% copy over base (10.7 vs 9.9 t/s) | The +53% was a confounded ratio: ngram_mod 8.8 measured against contended base 5.7 (stale Qwen2.5-7B starving the server). Clean base is 9.9 t/s, so the true ngram_mod gain is ~8%. |
@@ -149,14 +149,35 @@ Direct llama-server and bench_api agree (~9-10 t/s generation). The earlier **~1
 
 ### Order of execution
 
-1. **ngram edit profile — ON HOLD pending real-task replay.** EVIDENCED but modest on clean arms: copy 10.7 t/s vs base 9.9 t/s (~8% gain), story flat (~8.8). Do NOT ship yet — reviewer flags that edit output is JSON-escaped text that may match file context less than plain copy, so a real Claude Code edit replay is the deciding test. Also need to confirm acceptance rate and tokens-per-step from server logs (October saw 92.7% acceptance on draft; ngram acceptance not yet logged on clean arms).
+1. **Normal-start single-server check (product bug).** A normal CCO start (`Ensure-CcoEngine`, then `Apply-CcoProfile`) should end with exactly one llama-server at idle (0% CPU from any other). The compose `command` starts Unsloth with `-hf /models/Qwen2.5-7B-Instruct-Q4_K_M.gguf` while `.env` points `CCO_MODEL_FILE` at Qwen3-4B — if a user's profile differs from the startup model, a stale second server lingers and every user pays the 1.5-2× slowdown. Verify one server at idle; if not, either start the container with the profile's model or kill the stray after load, and add a process-count assertion to engine start (log served model + CPU% per result row).
 
-   **Evidence** (clean arms, 3 rounds each, one verified Qwen3-4B server per run):
-   - ngram_mod: copy 10.7 t/s, story 8.8 t/s
-   - base: copy 9.9 t/s, story 8.9 t/s
-   - Ratio: copy +8%, story ~1.0x
+2. **Thread grid on the clean arm.** Run (-t, -tb) = (6,6), (6,12), (8,8), (8,12), (8,10), 3 interleaved rounds each, verifying each child cmdline via `server_cmdline` logging. Reconcile with the earlier direct `-t 8` run (45.3 prompt / 10.2 gen vs 36.8 prompt / 9.6 gen at `-t 6`) which beat every `-tb 12` result on prefill — prefill is ~74% of the real task, so this matters.
 
-2. **Thread sweep on clean wrapper arm** — COMPLETE. `-tb 12` gives ~41.4 t/s prefill vs `-tb 6` ~37.2 t/s (~+11%, not October's +29%), gen flat at ~9.5 t/s regardless of threads. `-t 8` doesn't help over `-t 6`. All four configs verified with `server_cmdline` logging in bench_api result rows. tb12 flag reaches the server, so October's +29% was likely stale-7B contention on `-tb 6`.
+   | Config | Prompt t/s (range) | Gen t/s (range) | Wall (n=3) |
+   |--------|--------------------|-----------------|------------|
+   | -t6 -tb6 | 37.2 (35.6-40.0) | 9.5 (9.2-9.8) | 21.2s |
+   | -t6 -tb12 | 41.4 (38.5-44.9) | 9.5 (9.4-9.7) | 19.5s |
+   | -t8 -tb8 | 38.4 (37.3-39.7) | 9.7 (9.3-10.0) | 20.5s |
+   | -t8 -tb12 | 39.7 (38.3-41.9) | 8.9 (7.0-10.0) | 20.6s |
+   | -t6 -tb6 (this session, verified) | 38.4 | 9.3 | — |
+   | -t6 -tb12 (this session, verified) | 37.2 | 9.0 | — |
+   | -t8 -tb8 (this session, verified) | 42.2 | 10.2 | — |
+   | -t8 -tb10 (this session, verified) | 41.4 | 10.1 | — |
+   | -t8 -tb12 (this session, verified) | 43.5 | 10.2 | — |
+
+   **This-session result:** `-t 8` clearly wins prefill (42-43 vs 37-38 at `-t 6`); `-tb` adds little once `-t` is 8; gen flat at 9-10 t/s regardless. `-t 8` beats `-tb 12` on prefill — matches the earlier direct `-t 8` run, reconciling the conflict. Recommend `-t 8` (or `-t 8 -tb 10`) as the default thread pair.
+
+3. **ngram `n-max` sweep, then the Claude Code edit replay.** Ngram at default draft length (up to 16 tokens) with ~61% acceptance explains +8% instead of +50%; a `--spec-draft-n-max` sweep (2, 3, 4, 8) is cheap and could recover much of the gain. Then run a real Claude Code edit replay — edit output is JSON-escaped text that may match file context less than plain copy, so it's the deciding test before shipping the ngram edit profile.
+
+4. **Clean long-fill rerun.** Re-run f16 vs q8_0 with `llama-bench -p 512 -d 7000 -r 1` on a clean arm (both earlier depth-7000 runs were during the stale-Qwen2.5-7B confound period).
+
+5. **Prefill quant test** — Q4_0 vs IQ4_XS via `llama-bench -p 512`.
+
+6. **Cache reuse with real Claude Code traffic** (`--cache-ram`, `-np 2`, `--cache-reuse`), plus the warm-turn metric.
+
+7. **`kviq4_nl` clean re-check** — low value.
+
+8. **Target decision.** Clean prose is about 9-10 t/s, so 10 is achievable. 20 still needs the sparse-model step.
 
    | Config | Prompt t/s (range) | Gen t/s (range) | Wall (n=3) |
    |--------|--------------------|-----------------|------------|
@@ -165,7 +186,7 @@ Direct llama-server and bench_api agree (~9-10 t/s generation). The earlier **~1
    | -t8 -tb8 | 38.4 (37.3-39.7) | 9.7 (9.3-10.0) | 20.5s |
    | -t8 -tb12 | 39.7 (38.3-41.9) | 8.9 (7.0-10.0) | 20.6s |
 
-3. **Speculation chapter closed.** `llama-bench -p 1,2,3,4,8 -n 0 -t 6`: pp1=11.0, pp2=15.8, pp3=18.0, pp4=18.1, pp8=17.3 t/s. Batching helps up to ~4 tokens (1.65× over single), then plateaus — no spare compute for speculative batching on this CPU. MTP faces the same limit. Draft at 92.7% acceptance runs at 0.93× base (each speculative step costs ~4× a plain step, yields ~3.7 tokens). Close MTP and draft speculation in the doc.
+3. **Speculation chapter: marginal, not closed.** `llama-bench -p 1,2,3,4,8 -n 0 -t 6`: pp1=11.0, pp2=15.8, pp3=18.0, pp4=18.1, pp8=17.3 t/s. Batching helps up to ~4 tokens (1.65× over single), then plateaus — spare compute runs out near 4 tokens. Converting batch times to cost-per-step: 1 token = 91 ms, 2 = 127 ms, 3 = 167 ms, 4 = 221 ms, so verifying 4 tokens costs ~2.4× one token (not 4×). Draft at 92.7% acceptance runs at 0.93× base — draft overhead eats the ~1.3× prediction. ngram at default draft length (up to 16 tokens) with ~61% acceptance explains +8% instead of +50%; a `--spec-draft-n-max` sweep (2, 3, 4, 8) could recover more. MTP: 3 tokens per verify (~1.83× cost) with plausible acceptance predicts ~1.1× before its prefill tax — marginal, not zero. MTP and draft are not recommended, but "no spare compute" overstates it — say "marginal gain".
 
 4. **Prompt-cache reuse** — VERIFIED ~9.4x wall-time speedup on warm turns (98.1s → 10.4s). Add a warm-turn metric to the tuner; real-world use is mostly warm turns.
 
@@ -190,7 +211,7 @@ Direct llama-server and bench_api agree (~9-10 t/s generation). The earlier **~1
 | Threads `-t` / `-tb` | 6 / 12 plain; 6 / 12 for speculation | `-tb 12` +11% prefill over `-tb 6`; `-t 8` no help |
 | Batch / ubatch | 2048 / 512 | verified |
 | Context | 32K | verified |
-| Speculation | **ngram_mod for edits** (clean: copy 10.7 vs base 9.9, ~8% gain; story flat). Draft-simple and MTP closed — no spare compute for speculative batching (llama-bench pp4 plateaus at 18.1 t/s). | verified via bench_api, 3 clean runs |
+| Speculation | **ngram_mod for edits** (clean: copy 10.7 vs base 9.9, ~8% gain; story flat). Draft-simple and MTP marginal — spare compute runs out near 4 tokens (llama-bench pp4 plateaus at 18.1 t/s), draft overhead eats its gain, ngram default draft length up to 16 tokens dilutes acceptance. | verified via bench_api, 3 clean runs |
 
 Bandwidth math puts the dense-model ceiling near 11-12 t/s generation. Direct llama-server achieves ~9-10 t/s (~95% of ceiling); Unsloth bench_api achieves ~9 t/s — within noise of direct, so no wrapper overhead is measurable from this data. To reach 20 t/s you'd need sparse MoE (~1B active params) — both must pass quality gate.
 

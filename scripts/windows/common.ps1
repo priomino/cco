@@ -78,6 +78,7 @@ function Start-CcoEngine([int]$WaitSec = 300) {
     $logs = (Run-Docker "logs --tail 200 $CcoContainer" 60).Text
     if ($logs -match 'Loaded GGUF model via llama-server') {
       Write-Host ("Model loaded after about {0} s. ({1})" -f [int]$sw.Elapsed.TotalSeconds, (Mem))
+      [void](Assert-CcoSingleServer "after engine start")
       return $true
     }
     Write-Host ("[{0,4}s] waiting for the model to load... ({1})" -f [int]$sw.Elapsed.TotalSeconds, (Mem))
@@ -113,7 +114,10 @@ function Ensure-CcoEngine([int]$WaitSec = 300) {
     return $false
   }
   $ok = Start-CcoEngine $WaitSec
-  if ($ok) { [void](Apply-CcoProfile) }
+  if ($ok) {
+    [void](Apply-CcoProfile)
+    [void](Assert-CcoSingleServer "after profile apply")
+  }
   return $ok
 }
 
@@ -121,6 +125,26 @@ function Ensure-CcoEngine([int]$WaitSec = 300) {
 function Get-CcoHealth {
   $r = Run-Docker "inspect -f `"{{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}}`" $CcoContainer" 20 $null 2
   return $r.Text.Trim()
+}
+
+# Counts llama-server processes inside the engine container. Returns the count (int).
+function Get-CcoServerCount {
+  $r = Run-Docker "exec $CcoContainer pgrep -fc llama-server" 30 $null 2
+  if ($r.Exit -eq 0 -and $r.Text -match '^\s*(\d+)\s*$') { return [int]$Matches[1] }
+  return 0
+}
+
+# Asserts exactly one llama-server is running inside the engine container.
+# Returns $true if exactly one, $false otherwise. Logs a warning if not.
+function Assert-CcoSingleServer([string]$where = "") {
+  $count = Get-CcoServerCount
+  if ($count -eq 1) {
+    if ($where) { Write-Host "Single-server OK at $where (1 llama-server)." }
+    return $true
+  }
+  $label = if ($where) { " at $where" } else { "" }
+  Write-Host "WARNING: expected exactly 1 llama-server, found $count$label."
+  return $false
 }
 
 # Creates config\.env from the example when missing and generates CCO_STUDIO_PASSWORD when absent. Returns $true if anything was created.

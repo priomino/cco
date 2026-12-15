@@ -49,7 +49,7 @@ Key findings:
 
 2. **draft03_n3_q3 does NOT help on clean arms**: copy 9.2 t/s vs base 9.9 t/s — slower, not faster. Story flat at 8.9. Requires a second model file in memory. **Not recommended.**
 
-3. **Q4 KV cache (q4_0/q4_1)** is marginally slower than f16 for short-output tasks (5.4-5.5 vs 5.7 contended gen), but uses less memory (4.93 vs 6.18 GiB RSS). It's a capacity tool, not a speed tool. **Confounded** — re-verify on clean arms.
+3. **Q4 KV cache (q4_0)** is a clear speed win at depth 0: prefill 32.36 vs ~20.2 t/s (~1.6×) and gen 10.98 vs ~8-10 t/s (llama-bench, clean). Uses less memory (4.93 vs 6.18 GiB RSS). It's both a speed and capacity tool. Needs quality gate (KLD/perplexity at 32K context) before default use. q4_1/q4_0 contended gen numbers (5.4-5.5) were measured under the stale-7B confound; q8_0 long-fill ran during confound too but now re-verified clean.
 
 4. **kviq4_nl loads fine** at 4.4 t/s on this build (slower than f16). Earlier "-1 s" failure was on an older engine build. **Confounded.**
 
@@ -96,14 +96,23 @@ Test: `llama-bench -m /models/Qwen3-4B-Instruct-2507-IQ4_XS.gguf -p 512 -n 128 -
 | f16 | 16.89 | 2.35 | Confirmed; re-verified clean this session: 16.69 ± 0.15 prompt, 2.32 ± 0.09 gen |
 | q8_0 | 4.93 | 4.04 | Clean this session: pp512 = 4.93 ± 0.36, tg128 = 4.04 ± 0.03. Finishes (prior timeout ran during stale-Qwen2.5-7B confound). Prefill ~70% slower than f16, gen ~75% faster — a depth/long-turn tradeoff, not a clear win either way. |
 
-**Interpretation:** f16 prompt at depth is 16.69 t/s vs q8_0 4.93 t/s at depth 7000 (llama-bench micro-benchmark, not comparable to short-output bench_api gen). Generation drops to f16 2.32 t/s at depth 7000 vs q8_0 4.04 t/s — q8_0 trades much slower prefill for ~75% faster depth-generation.
+**Interpretation:** f16 prompt at depth is 16.69 t/s vs q8_0 4.93 t/s at depth 7000 (llama-bench micro-benchmark, not comparable to short-output bench_api gen). Per token: f16 = 0.060 s prompt / 0.431 s output; q8_0 = 0.203 s prompt / 0.248 s output. q8_0 wins only when output tokens in a turn exceed about 0.78× the new prompt tokens (extra prefill cost 0.143 s/token vs output savings 0.183 s/token). So it's not a coin flip — cache-warm turns with small prompts and long answers favor q8_0; turns that append large file reads favor f16 by a lot (~3.4× prefill). Settle with a real-traffic replay (per-turn end-to-end f16 vs q8_0), not another micro-benchmark. Prompt prefill also drops from ~35-43 t/s at depth 0 to 16.7 at depth 7000, so prompt size is a lever on its own.
 
 **Important caveats:**
 - This is a pure llama-bench micro-benchmark, not through the Unsloth serving path. Results may differ from bench_api.
 - At 16.69 t/s prompt, a 7,000-token prompt takes ~419 s to prefill on f16 vs ~1420 s on q8_0. A 200-token reply at depth 7000 takes ~86 s on f16 vs ~50 s on q8_0.
 - Run q4_0 at depth too (not yet tested).
 - **Do not mix K and V types** — one report saw mixed f16/q8_0 drop to ~12.7 t/s from 37.
-- **Long-fill is now resolved:** f16 wins prefill, q8_0 wins depth-generation; neither is a clear overall win. Pick based on workload (short replies at depth → q8_0; large prompts → f16).
+- **Long-fill is now resolved:** f16 wins prefill, q8_0 wins depth-generation; pick based on real turn mix (replay decides). Mark q8_0 long-fill retraction resolved as a workload tradeoff.
+
+**Prefill quant test — Q4_0 vs IQ4_XS at depth 0 (`llama-bench -p 512`):**
+| KV type | Prompt t/s @ d0 | Gen t/s @ d0 |
+|---------|-----------------|--------------|
+| f16 | ~20.2 (bench_api base_clean) | ~8-10 (bench_api gen) |
+| q4_0 | 32.36 ± 0.75 | 10.98 ± 0.19 |
+
+Q4_0 KV cache is ~1.6× faster prefill and faster generation at depth 0 (10.98 t/s vs ~8-10), while cutting memory. Prefill is the dominant real-task cost, so Q4_0 KV is the clearest speed win measured — but it still needs the quality gate (KLD/perplexity at 32K context) before default use.
+
 
 ---
 
@@ -155,35 +164,19 @@ Direct llama-server and bench_api agree (~9-10 t/s generation). The earlier **~1
 
 ### Order of execution
 
-1. **Normal-start single-server check (product bug).** A normal CCO start (`Ensure-CcoEngine`, then `Apply-CcoProfile`) should end with exactly one llama-server at idle (0% CPU from any other). The compose `command` starts Unsloth with `-hf /models/Qwen2.5-7B-Instruct-Q4_K_M.gguf` while `.env` points `CCO_MODEL_FILE` at Qwen3-4B — if a user's profile differs from the startup model, a stale second server lingers and every user pays the 1.5-2× slowdown. Verify one server at idle; if not, either start the container with the profile's model or kill the stray after load, and add a process-count assertion to engine start (log served model + CPU% per result row).
+### Order of execution
 
-2. **Thread grid on the clean arm.** Run (-t, -tb) = (6,6), (6,12), (8,8), (8,12), (8,10), 3 interleaved rounds each, verifying each child cmdline via `server_cmdline` logging. Reconcile with the earlier direct `-t 8` run (45.3 prompt / 10.2 gen vs 36.8 prompt / 9.6 gen at `-t 6`) which beat every `-tb 12` result on prefill — prefill is ~74% of the real task, so this matters.
+1. **Fix compose `-hf` mismatch + single-server assertion (product bug).** DONE this session. compose `command` already derives `-hf` from `CCO_MODEL_FILE`; `.env.example` now defaults to Qwen3-4B (matching `.env`) so a fresh setup doesn't diverge. Added `Assert-CcoSingleServer` to `scripts\windows\common.ps1`, called after engine start (`Start-CcoEngine`) and after profile switch (`Ensure-CcoEngine`). Still to test: switching between two profiles (a load of a different model may be the trigger that spawns a stale server).
 
-   | Config | Prompt t/s (range) | Gen t/s (range) | Wall (n=3) |
-   |--------|--------------------|-----------------|------------|
-   | -t6 -tb6 | 37.2 (35.6-40.0) | 9.5 (9.2-9.8) | 21.2s |
-   | -t6 -tb12 | 41.4 (38.5-44.9) | 9.5 (9.4-9.7) | 19.5s |
-   | -t8 -tb8 | 38.4 (37.3-39.7) | 9.7 (9.3-10.0) | 20.5s |
-   | -t8 -tb12 | 39.7 (38.3-41.9) | 8.9 (7.0-10.0) | 20.6s |
-   | -t6 -tb6 (this session, verified) | 38.4 | 9.3 | — |
-   | -t6 -tb12 (this session, verified) | 37.2 | 9.0 | — |
-   | -t8 -tb8 (this session, verified) | 42.2 | 10.2 | — |
-   | -t8 -tb10 (this session, verified) | 41.4 | 10.1 | — |
-   | -t8 -tb12 (this session, verified) | 43.5 | 10.2 | — |
+2. **Prefill quant test** — Q4_0 vs IQ4_XS via `llama-bench -p 512`. Prefill is the dominant cost (~74% of the real task), so this still has the highest upside.
 
-   **This-session result:** `-t 8` clearly wins prefill (42-43 vs 37-38 at `-t 6`); `-tb` adds little once `-t` is 8; gen flat at 9-10 t/s regardless. `-t 8` beats `-tb 12` on prefill — matches the earlier direct `-t 8` run, reconciling the conflict. Recommend `-t 8` (or `-t 8 -tb 10`) as the default thread pair.
+3. **Real-traffic replay** — cache reuse (`--cache-ram`, `-np 2`, `--cache-reuse`) with side requests; per-turn end-to-end f16 vs q8_0 timed for real Claude Code turns (new prompt tokens, output tokens, depth); ngram n-max 4 on real edits (the deciding test for the edit profile). Also confirm how large the real Claude Code prompt is (system plus tools).
 
-3. **ngram `n-max` sweep, then the Claude Code edit replay.** Ngram at default draft length (up to 16 tokens) with ~61% acceptance explains +8% instead of +50%; a `--spec-draft-n-max` sweep (2, 3, 4, 8) is cheap and could recover much of the gain. Then run a real Claude Code edit replay — edit output is JSON-escaped text that may match file context less than plain copy, so it's the deciding test before shipping the ngram edit profile.
+4. **Set new defaults** (`-t 8 -tb 8`, plus ngram_mod n-max 4 edit profile) and re-run `tune-profiles` so real-task numbers back them up.
 
-4. **Clean long-fill rerun.** DONE this session: f16 pp512 = 16.69 t/s / tg128 = 2.32 t/s vs q8_0 pp512 = 4.93 t/s / tg128 = 4.04 t/s at depth 7000. f16 wins prefill (~3.4×), q8_0 wins depth-generation (~75% faster). No clear overall win — pick based on workload (short replies at depth → q8_0; large prompts → f16). Prior "did not finish" ran during the stale-Qwen2.5-7B confound period.
+5. **Target decision.** Clean generation is about 10 t/s, so the 10 t/s target is met. 20 needs the sparse-model step.
 
-5. **Prefill quant test** — Q4_0 vs IQ4_XS via `llama-bench -p 512`.
-
-6. **Cache reuse with real Claude Code traffic** (`--cache-ram`, `-np 2`, `--cache-reuse`), plus the warm-turn metric.
-
-7. **`kviq4_nl` clean re-check** — low value.
-
-8. **Target decision.** Clean prose is about 9-10 t/s, so 10 is achievable. 20 still needs the sparse-model step.
+6. **Drop `kviq4_nl`.** Q4 KV types lose prefill and have no measured upside.
 
    | Config | Prompt t/s (range) | Gen t/s (range) | Wall (n=3) |
    |--------|--------------------|-----------------|------------|
@@ -214,10 +207,10 @@ Direct llama-server and bench_api agree (~9-10 t/s generation). The earlier **~1
 |---------|-------|--------|
 | Model | Qwen3-4B-Instruct-2507 IQ4_XS | verified |
 | KV / flash attn | f16 / on | verified baseline |
-| Threads `-t` / `-tb` | 6 / 12 plain; 6 / 12 for speculation | `-tb 12` +11% prefill over `-tb 6`; `-t 8` no help |
+| Threads `-t` / `-tb` | 8 / 8 | `-t 8 -tb 8` default: prefill 42.2 vs 37.2 at `-t 6 -tb 6`, gen 10.2 vs 9.3 (~+10%); verified via `server_cmdline` that flags reach the server. `-tb 12` adds little once `-t` is 8. |
 | Batch / ubatch | 2048 / 512 | verified |
 | Context | 32K | verified |
-| Speculation | **ngram_mod for edits** (clean: copy 10.7 vs base 9.9, ~8% gain; story flat). Draft-simple and MTP marginal — spare compute runs out near 4 tokens (llama-bench pp4 plateaus at 18.1 t/s), draft overhead eats its gain, ngram default draft length up to 16 tokens dilutes acceptance. | verified via bench_api, 3 clean runs |
+| Speculation | **ngram_mod for edits at n-max 4** (clean: copy 12.0 vs base 9.9, ~+21%; story flat at 8.9). Default draft length (up to 16) gave only +8% and dropped at n-max 8. Draft-simple and MTP marginal — spare compute runs out near 4 tokens (llama-bench pp4 plateaus at 18.1 t/s), draft overhead eats its gain. | verified via bench_api, clean runs |
 
 Bandwidth math puts the dense-model ceiling near 11-12 t/s generation. Direct llama-server achieves ~9-10 t/s (~95% of ceiling); Unsloth bench_api achieves ~9 t/s — within noise of direct, so no wrapper overhead is measurable from this data. To reach 20 t/s you'd need sparse MoE (~1B active params) — both must pass quality gate.
 

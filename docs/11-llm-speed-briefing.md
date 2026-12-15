@@ -72,7 +72,7 @@ The following numbers appeared in earlier versions of this document and must **n
 | draft03 copy at -tb 12: 32.0 t/s | "custom test" | 8.5 t/s | Different measurement path (likely counted drafted tokens) |
 | draft03 copy at -tb 8: 47.6 t/s | "custom test" | 8.8 t/s | Same; exceeds theoretical ceiling (~20 t/s at 5.7 base with n-max 3) |
 | draft03 story at -tb 12: 2.7 t/s | "custom test" | 4.4 t/s | Different measurement path |
-| q8_0 long-fill win: 43% faster than f16 at depth 7000 | llama-bench -p 0 | N/A | Retracted; q8_0 did not finish in 15 min at -p 512 depth 7000 — both runs during the stale-Qwen2.5-7B confound period. Re-run f16 vs q8_0 clean with `-p 512 -d 7000 -r 1` (next-steps item 4). A clean prefill is 35-45 t/s, so the old depth numbers may have been contention artifacts. |
+| q8_0 long-fill win: 43% faster than f16 at depth 7000 | llama-bench -p 0 | N/A | Retracted; re-verified clean this session: q8_0 pp512 = 4.93 (slower than f16 16.69) but tg128 = 4.04 (faster than f16 2.32) at depth 7000. No clear win either way — a depth/long-turn tradeoff. Prior "did not finish" ran during the stale-Qwen2.5-7B confound period. |
 | tb8 vs tb12 draft: 49% improvement | "custom test" | ~3.5%, within noise | Same measurement path issue |
 | Unsloth wrapper ~1.6x slower than direct llama-server (gen 5.6-5.8 vs 9-10 t/s) | Interleaved A/B with stale Qwen2.5-7B running | ~1.05x (gen 9.0 vs 9.5 t/s) | The 1.6x gap was a stale Qwen2.5-7B server from Unsloth's `-hf` startup model respawning during bench_api, consuming ~509% CPU (~5 vCPUs). Once the container was configured to serve Qwen3-4B directly and all servers were SIGKILLed between rounds, clean A/B showed ranges overlapping (Direct 8.3-9.7 vs Unsloth 8.3-9.6), so no wrapper overhead is measurable — consistent with ~0-5%, not 60%. |
 | ngram_mod +53% copy over base (8.8 vs 5.7 t/s) | Clean-arm re-test | +8% copy over base (10.7 vs 9.9 t/s) | The +53% was a confounded ratio: ngram_mod 8.8 measured against contended base 5.7 (stale Qwen2.5-7B starving the server). Clean base is 9.9 t/s, so the true ngram_mod gain is ~8%. |
@@ -94,15 +94,16 @@ Test: `llama-bench -m /models/Qwen3-4B-Instruct-2507-IQ4_XS.gguf -p 512 -n 128 -
 | KV type | Prompt t/s @ d7000 | Gen t/s @ d7000 | Notes |
 |---------|-------------------|-----------------|-------|
 | f16 | 16.89 | 2.35 | Confirmed; re-verified clean this session: 16.69 ± 0.15 prompt, 2.32 ± 0.09 gen |
-| q8_0 | — | — | Did not finish in 15 min at depth 7000 (ran during stale-Qwen2.5-7B confound). Re-run clean pending (next-steps item 4). |
+| q8_0 | 4.93 | 4.04 | Clean this session: pp512 = 4.93 ± 0.36, tg128 = 4.04 ± 0.03. Finishes (prior timeout ran during stale-Qwen2.5-7B confound). Prefill ~70% slower than f16, gen ~75% faster — a depth/long-turn tradeoff, not a clear win either way. |
 
-**Interpretation:** f16 prompt at depth is 16.89 t/s vs 20.2 t/s at depth 0 (from bench_api base_clean). Generation drops to 2.35 t/s at depth 7000 on f16 (llama-bench micro-benchmark, not comparable to short-output bench_api gen).
+**Interpretation:** f16 prompt at depth is 16.69 t/s vs q8_0 4.93 t/s at depth 7000 (llama-bench micro-benchmark, not comparable to short-output bench_api gen). Generation drops to f16 2.32 t/s at depth 7000 vs q8_0 4.04 t/s — q8_0 trades much slower prefill for ~75% faster depth-generation.
 
 **Important caveats:**
 - This is a pure llama-bench micro-benchmark, not through the Unsloth serving path. Results may differ from bench_api.
-- At 16.89 t/s prompt, a 7,000-token prompt takes ~414 s to prefill. A 200-token reply at depth 7000 takes ~85 s on f16.
+- At 16.69 t/s prompt, a 7,000-token prompt takes ~419 s to prefill on f16 vs ~1420 s on q8_0. A 200-token reply at depth 7000 takes ~86 s on f16 vs ~50 s on q8_0.
 - Run q4_0 at depth too (not yet tested).
 - **Do not mix K and V types** — one report saw mixed f16/q8_0 drop to ~12.7 t/s from 37.
+- **Long-fill is now resolved:** f16 wins prefill, q8_0 wins depth-generation; neither is a clear overall win. Pick based on workload (short replies at depth → q8_0; large prompts → f16).
 
 ---
 
@@ -174,7 +175,7 @@ Direct llama-server and bench_api agree (~9-10 t/s generation). The earlier **~1
 
 3. **ngram `n-max` sweep, then the Claude Code edit replay.** Ngram at default draft length (up to 16 tokens) with ~61% acceptance explains +8% instead of +50%; a `--spec-draft-n-max` sweep (2, 3, 4, 8) is cheap and could recover much of the gain. Then run a real Claude Code edit replay — edit output is JSON-escaped text that may match file context less than plain copy, so it's the deciding test before shipping the ngram edit profile.
 
-4. **Clean long-fill rerun.** Re-run f16 vs q8_0 with `llama-bench -p 512 -d 7000 -r 1` on a clean arm (both earlier depth-7000 runs were during the stale-Qwen2.5-7B confound period).
+4. **Clean long-fill rerun.** DONE this session: f16 pp512 = 16.69 t/s / tg128 = 2.32 t/s vs q8_0 pp512 = 4.93 t/s / tg128 = 4.04 t/s at depth 7000. f16 wins prefill (~3.4×), q8_0 wins depth-generation (~75% faster). No clear overall win — pick based on workload (short replies at depth → q8_0; large prompts → f16). Prior "did not finish" ran during the stale-Qwen2.5-7B confound period.
 
 5. **Prefill quant test** — Q4_0 vs IQ4_XS via `llama-bench -p 512`.
 

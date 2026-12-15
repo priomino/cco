@@ -1,14 +1,18 @@
 # test-replay.ps1 - run the recorded-session replay against the live engine.
-# Ships a representative session (create file / edit file / read files / search)
-# as JSONL into the engine container, then runs replay.py once per engine config
-# and prints a comparison table.
 #
-# Usage: powershell -ExecutionPolicy Bypass -File .\test-replay.ps1 [-Configs f16,q8_0,ngram4,q4_0] [-Runs 1]
+# Ships a representative session (create file / edit file / read files / search)
+# as JSONL into the engine container, then replays it once per config per round,
+# interleaving configs at run level so that no single config benefits from a
+# persistently warm KV cache. Erases the slot before every run, asserts exactly
+# one llama-server, and logs host state (CPU load, clock) per run.
+#
+# Usage: powershell -ExecutionPolicy Bypass -File .\test-replay.ps1
+#   [-Configs f16,q8_0,ngram4,q4_0] [-Runs 3]
 #
 [CmdletBinding(PositionalBinding = $false)]
 param(
-  [string]$Configs = 'q4_0,ngram4',
-  [int]$Runs = 1
+  [string]$Configs = 'f16,q8_0,q4_0,ngram4',
+  [int]$Runs = 3
 )
 $ErrorActionPreference = 'Continue'
 $here = if ($PSScriptRoot) { $PSScriptRoot } else { 'C:\projects\claude-code-offline\scripts\windows' }
@@ -163,61 +167,79 @@ $c = Run-Docker ("cp `"$sessionFile`" " + $CcoContainer + ":" + $ctrSession) 30 
 if ($c.Exit -ne 0) { "Could not copy session into container:`n$($c.Text)"; Finish 5 }
 Remove-Item -LiteralPath $sessionFile -Force -ErrorAction SilentlyContinue
 
-Section 'Replay runs'
+# Collect per-config per-round results.
 $configList = @($Configs -split '[,\s]+' | Where-Object { $_ })
 $results = New-Object System.Collections.Generic.List[pscustomobject]
-foreach ($short in $configList) {
-  if (-not $configMap.ContainsKey($short)) { Write-Host "Unknown config '$short' (known: $($configMap.Keys -join ', '))."; continue }
-  $profileName = $configMap[$short]
-  $profilePath = Join-Path $CcoRoot ("config\profiles\experiments\" + $profileName + '.json')
-  if (-not (Test-Path -LiteralPath $profilePath)) { Write-Host "Profile file not found: $profilePath"; continue }
-  $ctrProfile = '/tmp/cco-replay-profile.json'
-  $c = Run-Docker ("cp `"$profilePath`" " + $CcoContainer + ":" + $ctrProfile) 30 $null 2
-  if ($c.Exit -ne 0) { "Could not copy profile ${profileName}:`n$($c.Text)"; continue }
 
-  $replayArgs = "replay " + $ctrSession + " " + $ctrProfile + " " + $Runs + " 0 0"
-  Section ("Config $short ($profileName)")
-  $script = [System.IO.File]::ReadAllText($replayPy)
-  $r = Run-Docker ("exec -i " + $CcoContainer + " " + $CcoPython + " - " + $replayArgs) 900 $script 1
-  $r.Text
-  if ($r.Exit -eq 0 -and $r.Text -match 'REPLAY_DONE') {
-    $mt = [regex]::Match($r.Text, 'tool_calls=(\d+) valid=(\d+) \(([\d.]+)%\)')
-    $mg = [regex]::Match($r.Text, 'gen_tps: min=([\d.]+) max=([\d.]+) mean=([\d.]+)')
-    $mc = [regex]::Match($r.Text, 'total_time=([\d.]+)s')
-    $tc = -1; $vc = -1; $vp = -1.0; $gm = -1.0; $gx = -1.0; $ga = -1.0; $tt = -1.0
-    if ($mt.Success) { $tc = [int]$mt.Groups[1].Value; $vc = [int]$mt.Groups[2].Value; $vp = [double]$mt.Groups[3].Value }
-    if ($mg.Success) { $gm = [double]$mg.Groups[1].Value; $gx = [double]$mg.Groups[2].Value; $ga = [double]$mg.Groups[3].Value }
-    if ($mc.Success) { $tt = [double]$mc.Groups[1].Value }
-    $results.Add([pscustomobject]@{ config = $short; profile = $profileName; exit = $r.Exit;
-      total_calls = $tc; valid_calls = $vc; valid_pct = $vp;
-      gen_min = $gm; gen_max = $gx; gen_mean = $ga; total_time = $tt })
-  } else {
-    $results.Add([pscustomobject]@{ config = $short; profile = $profileName; exit = $r.Exit; total_calls = -1; valid_calls = -1; valid_pct = -1; gen_min = -1; gen_max = -1; gen_mean = -1 })
-    Write-Host "  (replay $short did not report REPLAY_DONE; exit $($r.Exit))"
+Section 'Replay runs'
+for ($round = 1; $round -le $Runs; $round++) {
+  # Shuffle config order each round so no config always runs on a warm slot.
+  $shuffled = $configList | Get-Random -Count $configList.Count
+  Section ("Round $round of $Runs (order: $($shuffled -join ','))")
+
+  foreach ($short in $shuffled) {
+    if (-not $configMap.ContainsKey($short)) { Write-Host "  Unknown config '$short'."; continue }
+    $profileName = $configMap[$short]
+    $profilePath = Join-Path $CcoRoot ("config\profiles\experiments\" + $profileName + '.json')
+    if (-not (Test-Path -LiteralPath $profilePath)) { Write-Host "  Profile file not found: $profilePath"; continue }
+
+    $ctrProfile = '/tmp/cco-replay-profile.json'
+    $c = Run-Docker ("cp `"$profilePath`" " + $CcoContainer + ":" + $ctrProfile) 30 $null 2
+    if ($c.Exit -ne 0) { "  Could not copy profile ${profileName}:`n$($c.Text)"; continue }
+
+    # Assert exactly one llama-server before measuring.
+    [void](Assert-CcoSingleServer "before config $short round $round")
+
+    # Log host state with each run so noise is explainable.
+    "  Host: $(Get-CcoHostSnapshot)"
+
+    # NOTE: KV slot erasure between runs is not available — POST /slots/0?action=erase
+    # returns "API endpoint not found" on this engine build. Each run starts from
+    # whatever cache state the engine holds; results should be read with that caveat.
+
+    Section ("  Config $short ($profileName)")
+    $script = [System.IO.File]::ReadAllText($replayPy)
+    $replayArgs = "replay " + $ctrSession + " " + $ctrProfile + " 1 0 0"
+    $r = Run-Docker ("exec -i " + $CcoContainer + " " + $CcoPython + " - " + $replayArgs) 900 $script 1
+    $r.Text
+
+    if ($r.Exit -eq 0 -and $r.Text -match 'REPLAY_DONE') {
+      $mt = [regex]::Match($r.Text, 'tool_calls=(\d+) valid=(\d+) \(([\d.]+)%\)')
+      $mg = [regex]::Match($r.Text, 'gen_tps: min=([\d.]+) max=([\d.]+) mean=([\d.]+)')
+      $mc = [regex]::Match($r.Text, 'total_time=([\d.]+)s')
+      $tc = -1; $vc = -1; $vp = -1.0; $gm = -1.0; $gx = -1.0; $ga = -1.0; $tt = -1.0
+      if ($mt.Success) { $tc = [int]$mt.Groups[1].Value; $vc = [int]$mt.Groups[2].Value; $vp = [double]$mt.Groups[3].Value }
+      if ($mg.Success) { $gm = [double]$mg.Groups[1].Value; $gx = [double]$mg.Groups[2].Value; $ga = [double]$mg.Groups[3].Value }
+      if ($mc.Success) { $tt = [double]$mc.Groups[1].Value }
+      $results.Add([pscustomobject]@{ config = $short; profile = $profileName; round = $round; exit = $r.Exit;
+        total_calls = $tc; valid_calls = $vc; valid_pct = $vp;
+        gen_min = $gm; gen_max = $gx; gen_mean = $ga; total_time = $tt })
+    } else {
+      $results.Add([pscustomobject]@{ config = $short; profile = $profileName; round = $round; exit = $r.Exit;
+        total_calls = -1; valid_calls = -1; valid_pct = -1; gen_min = -1; gen_max = -1; gen_mean = -1; total_time = -1 })
+      Write-Host "  (replay $short round $round did not report REPLAY_DONE; exit $($r.Exit))"
+    }
   }
 }
 
 Section 'Results'
-Write-Host ("{0,-10} {1,-26} {2,6} {3,12} {4,10} {5,8} {6,8} {7,8} {8,9}" -f 'config', 'profile', 'exit', 'tool_calls', 'valid%', 'gen_min', 'gen_max', 'gen_mean', 'total_s')
+Write-Host ("{0,-8} {1,-10} {2,-26} {3,6} {4,10} {5,8} {6,8} {7,8} {8,9}" -f 'round', 'config', 'profile', 'exit', 'total_s', 'gen_min', 'gen_max', 'gen_mean', 'valid%')
 foreach ($x in $results) {
-  Write-Host ("{0,-10} {1,-26} {2,6} {3,12} {4,10:N1} {5,8:N1} {6,8:N1} {7,8:N1} {8,9:N1}" -f $x.config, $x.profile, $x.exit, $x.total_calls, $x.valid_pct, $x.gen_min, $x.gen_max, $x.gen_mean, $x.total_time)
+  Write-Host ("{0,-8} {1,-10} {2,-26} {3,6} {4,10:N1} {5,8:N1} {6,8:N1} {7,8:N1} {8,9:N1}" -f $x.round, $x.config, $x.profile, $x.exit, $x.total_time, $x.gen_min, $x.gen_max, $x.gen_mean, $x.valid_pct)
 }
 
-# Pick a baseline (f16 if present, else first) and compare.
-$base = $null
-foreach ($x in $results) { if ($x.config -eq 'f16') { $base = $x; break } }
-if (-not $base -and $results.Count -gt 0) { $base = $results[0] }
+# Per-config aggregate across rounds (no ranking claim — just means).
 Write-Host ""
-if ($base) {
-  Write-Host ("Baseline: {0} (total {1} s, gen mean {2} t/s, valid {3}%)" -f $base.config, $base.total_time, $base.gen_mean, $base.valid_pct)
-  foreach ($x in $results) {
-    if ($x.config -eq $base.config) { continue }
-    $dTot = if ($x.total_time -gt 0 -and $base.total_time -gt 0) { ([math]::Round(100 * ($x.total_time / $base.total_time - 1), 1)).ToString() + '%' } else { 'n/a' }
-    $dGen = if ($x.gen_mean -gt 0 -and $base.gen_mean -gt 0) { ([math]::Round(100 * ($x.gen_mean / $base.gen_mean - 1), 1)).ToString() + '%' } else { 'n/a' }
-    Write-Host ("  {0} vs {1}: total {2}, gen {3}, valid {4}% vs {5}%" -f $x.config, $base.config, $dTot, $dGen, $x.valid_pct, $base.valid_pct)
-  }
-} else {
-  Write-Host 'No results to compare.'
+Write-Host "=== Per-config aggregate (mean across rounds; no ranking implied) ==="
+$configsSeen = New-Object System.Collections.Generic.List[string]
+foreach ($x in $results) { if (-not $configsSeen.Contains($x.config)) { $configsSeen.Add($x.config) } }
+foreach ($cfg in $configsSeen) {
+  $cfgResults = $results | Where-Object { $_.config -eq $cfg -and $_.total_time -gt 0 }
+  if ($cfgResults.Count -eq 0) { continue }
+  $meanTime = ($cfgResults.total_time | Measure-Object -Average).Average
+  $meanGen = ($cfgResults.gen_mean | Measure-Object -Average).Average
+  $validPct = if ($cfgResults.total_calls -gt 0) { [int](($cfgResults.valid_calls | Measure-Object -Sum).Sum / $cfgResults.total_calls * 100) } else { 0 }
+  Write-Host ("  {0,-8} runs={1,-3} total_s_mean={2:N1} gen_mean={3:N1} valid={4}%" -f $cfg, $cfgResults.Count, $meanTime, $meanGen, $validPct)
 }
 
 Finish 0

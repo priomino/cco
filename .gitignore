@@ -31,7 +31,6 @@ config/approved-projects.json
 # transient session logs (not part of the repo)
 session_*.txt
 tests/tuning/recordings/
-*.jsonl
 
 # operational seed/queue lists - scripts populate these, not committed
 config/*.txt

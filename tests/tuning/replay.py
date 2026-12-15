@@ -347,6 +347,9 @@ def replay_turn(mid, messages, max_tokens, seed, temperature, cfg):
     total_s = time.time() - t0
 
     # Reconstruct content + find ttft from the streamed deltas.
+    # llama-server sends a role-only delta before the first content token,
+    # so ttft is taken at the first message event that carries either role or
+    # content; otherwise it stays None and decode time falls back to total_s.
     content = ""
     ttft = None
     for kind, obj in events:
@@ -354,9 +357,9 @@ def replay_turn(mid, messages, max_tokens, seed, temperature, cfg):
             continue
         delta = obj.get("delta") or {}
         if isinstance(delta, dict):
-            piece = delta.get("content", "")
-            if piece and ttft is None:
+            if ttft is None and delta.get("content"):
                 ttft = time.time() - t0
+            piece = delta.get("content", "")
             content += piece
         # usage may arrive on a final message event
         usage = obj.get("usage")

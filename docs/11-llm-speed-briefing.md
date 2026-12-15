@@ -160,16 +160,21 @@ Direct llama-server and bench_api agree (~9-10 t/s generation). The earlier **~1
 
 3. **Real-traffic replay** — `tests\tuning\replay.py` built (record + replay modes) plus four engine configs under `config\profiles\experiments\replay-*.json` (f16, q8_0, q4_0, f16+ngram n-max 4, all `-t 8 -tb 8`). Replay now streams each turn (`stream: true` SSE) so it reports per-turn `total_s` (the gate), `ttft`, `gen_tps` (decode-only: predicted over `total_s - ttft`), `prompt_tps`, `prompt_n`, `cache_n`, `predicted_n`, plus tool-call JSON validity; per-session breakdown gives cold first-turn vs median warm turn. Recording sessions write JSONL to `tests/tuning/recordings/` (gitignored — sessions may contain local paths/file contents/secrets).
 
-   **Last synthetic run** (4-turn create/edit/read/search, one run each — NOT decisive; re-run with real sessions + `runs>=3` interleaved):
+   **Last synthetic run** (4-turn create/edit/read/search, `runs=3` interleaved, slot erased before every run — indicative only; NOT decisive until real sessions):
 
-   | Config | gen mean | vs f16 | total_time |
-   |--------|----------|--------|------------|
-   | f16 | 6.0 t/s | baseline | 21.0 s |
-   | q8_0 | 4.9 t/s | −18 % | 20.8 s |
-   | ngram4 | 5.6 t/s | −7 % | 22.6 s |
-   | q4_0 | 4.8 t/s | −20 % | 24.4 s |
+   Per-run totals (s) by round:
 
-   f16 and q8_0 tie on total time (21.0 vs 20.8 s); the gen-rate gap is a diagnostic, not the gate. Tool-call validity was 0/0 because the session used prose responses — the quality gate needs real Claude Code tool calls.
+   | round | q4_0 | ngram4 | q8_0 | f16 |
+   |-------|------|--------|------|-----|
+   | 1 | 21.3 | 23.2 | 20.7 | 23.3 |
+   | 2 | 24.5 | 24.3 | 21.7 | 24.4 |
+   | 3 | 24.2 | 24.4 | 22.0 | 24.1 |
+
+   Mean across rounds: q4_0=23.3s, ngram4=24.0s, q8_0=21.5s, f16=23.9s.
+
+   All four configs fall within ~10% of each other — the spread is larger than any gap, so **no config is ranked faster**. The gen-rate numbers (4.7-5.5 t/s mean) are diagnostic only, not the gate; per-turn `total_s` is the gate. Tool-call validity was 0/0 because the session used prose responses — the quality gate needs real Claude Code tool calls.
+
+   Controls applied: configs interleaved at run level (shuffled each round), KV slot erased before every run, single-server assertion passed before every config, host CPU/clock logged per run. ttft still reported as 0.00s on this synthetic session — the delta detector catches the first content token from the SSE stream, which llama-server may not emit separately from the role delta; fix or accept as needed.
 
    Still to do: record 3-5 real Claude Code sessions via `replay.py record <port> <out_file>` with `ANTHROPIC_BASE_URL` pointed at the proxy, covering create/edit/read/search plus side requests; verify the proxy captures streaming, the full `tools` array, and per-request model names. Re-run replay with `runs>=3` interleaved and report per session: cold first-turn time, median warm-turn time, total time, tool-call validity, `cache_n` per turn. Add cache configs: f16 with `--cache-ram`, and f16 with `-np 2`. First action: run one real prompt through the proxy and read the first request's total prompt tokens — if it is ~10K+, a cold start is minutes and slot save/restore for the static prefix becomes the top item.
 

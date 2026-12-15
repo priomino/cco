@@ -79,37 +79,31 @@ The following numbers appeared in earlier versions of this document and must **n
 
 ---
 
-## llama-bench long-fill KV test (micro-benchmark, results)
+## llama-bench KV test (micro-benchmark, results)
 
-Test: `llama-bench -m /models/Qwen3-4B-Instruct-2507-IQ4_XS.gguf -p 512 -n 128 -d 7000 -t 8 -fa on --cache-type-k <type> --cache-type-v <type>`
+Depth 0 (llama-bench, one clean session, `-t 8 -fa on`, mean ± range):
 
-**f16 at depth 7000 (confirmed):**
-| Metric | Value |
-|--------|-------|
-| Prompt t/s | 16.89 ± 0.11 |
-| Generation t/s | 2.35 ± 0.16 |
+| KV type | Prompt t/s @ d0 | Gen t/s @ d0 | Notes |
+|---------|-----------------|--------------|-------|
+| f16 | 42.70 ± 1.35 | 11.82 ± 0.31 | Baseline |
+| q4_0 | 30.66 ± 0.64 | 10.63 ± 0.30 | 0.72× f16 prefill, 0.90× f16 gen |
+| q8_0 | 32.78 ± 3.04 | 10.91 ± 0.06 | 0.77× f16 prefill, 0.92× f16 gen |
 
-**q8_0 at depth 7000: did not finish in 15 minutes (900 s timeout).** 128 tokens of generation never completed. Word as "did not finish", not "not viable because of dequant" (the stated cause is an inference, not a measurement).
+Depth 7000 (llama-bench, `-t 8 -fa on`, mean ± range). The f16/q8_0 depth-7000 rows were re-verified clean this session (the earlier 16.89/2.35 for f16 and the prior "did not finish" for q8_0 both ran during the stale-Qwen2.5-7B confound period); q4_0 depth-7000 is new this session:
 
 | KV type | Prompt t/s @ d7000 | Gen t/s @ d7000 | Notes |
 |---------|-------------------|-----------------|-------|
-| f16 | 16.89 | 2.35 | Confirmed; re-verified clean this session: 16.69 ± 0.15 prompt, 2.32 ± 0.09 gen |
-| q8_0 | 4.93 | 4.04 | Clean this session: pp512 = 4.93 ± 0.36, tg128 = 4.04 ± 0.03. Finishes (prior timeout ran during stale-Qwen2.5-7B confound). Prefill ~70% slower than f16, gen ~75% faster — a depth/long-turn tradeoff, not a clear win either way. |
+| f16 | 16.69 ± 0.15 | 2.32 ± 0.09 | Re-verified clean this session |
+| q4_0 | 4.34 ± 0.17 | 3.32 ± 0.03 | New this session |
+| q8_0 | 4.93 ± 0.36 | 4.04 ± 0.03 | Re-verified clean this session |
 
-**Interpretation:** f16 prompt at depth is 16.69 t/s vs q8_0 4.93 t/s at depth 7000 (llama-bench micro-benchmark, not comparable to short-output bench_api gen). Per token: f16 = 0.060 s prompt / 0.431 s output; q8_0 = 0.203 s prompt / 0.248 s output. q8_0 wins only when output tokens in a turn exceed about 0.78× the new prompt tokens (extra prefill cost 0.143 s/token vs output savings 0.183 s/token). So it's not a coin flip — cache-warm turns with small prompts and long answers favor q8_0; turns that append large file reads favor f16 by a lot (~3.4× prefill). Settle with a real-traffic replay (per-turn end-to-end f16 vs q8_0), not another micro-benchmark. Prompt prefill also drops from ~35-43 t/s at depth 0 to 16.7 at depth 7000, so prompt size is a lever on its own.
+**Interpretation:** Quantized KV *costs* prefill (~0.7-0.8× f16 at depth 0, ~0.25× f16 at depth), consistent with public findings and earlier real-task results (q4_0 73.5 s vs f16 50.5 s). q4_0 at depth is dominated by q8_0 (worse prefill AND gen). Q4 KV is a **capacity tool, not a speed tool** — needs a quality gate (KLD/perplexity vs f16 at 32K context, plus tool-call JSON validity on a replayed session) before default use; Q4 KV is the setting most likely to degrade tool calls quietly.
 
-**Important caveats:**
-- This is a pure llama-bench micro-benchmark, not through the Unsloth serving path. Results may differ from bench_api.
-- At 16.69 t/s prompt, a 7,000-token prompt takes ~419 s to prefill on f16 vs ~1420 s on q8_0. A 200-token reply at depth 7000 takes ~86 s on f16 vs ~50 s on q8_0.
-- Run q4_0 at depth too (not yet tested).
-- **Do not mix K and V types** — one report saw mixed f16/q8_0 drop to ~12.7 t/s from 37.
-- **Long-fill is now resolved:** f16 wins prefill, q8_0 wins depth-generation; pick based on real turn mix (replay decides). Mark q8_0 long-fill retraction resolved as a workload tradeoff.
+**Prefill at depth is the biggest real-session cost:** prefill drops from 42.7 t/s at depth 0 to 16.7 t/s at depth 7000 (2.5×). Cheap depth-7000 checks still open: `-fa 0` vs `-fa 1`, and `-ub` 256/512/1024 (earlier ubatch tests were depth 0 only, where attention cost is small).
 
-**Prefill quant test — KV type comparison is open.** The q4_0 row (32.36 ± 0.75 prompt, 10.98 ± 0.19 gen) was compared against an uncontended f16 baseline (~20.2 t/s) that doesn't match clean f16 grid numbers (37-43 prompt t/s, 9.3-10.2 gen). Against clean f16, q4_0 prefill is likely 0.75-0.85×, not 1.6×, consistent with public findings that quantized KV costs prefill. The generation gain (10.98 vs f16 9.3-10.2) is not established as like-for-like. **Revert: Q4_0 KV is a capacity tool, speed unverified.**
+Note: these llama-bench numbers are not comparable to the thread-grid table above (bench_api server, 37-43 prompt / 9.0-10.2 gen at `-t 8`). They're different tools measuring different paths.
 
-**Re-do needed:** run f16, q4_0, q8_0 KV interleaved in one session, three rounds each, same `-t 8 -tb 8`, mean and range, at depth 0 and depth 7000. At depth, quantized KV prefill already lost 3.4× for q8_0; q4_0 is likely worse. A depth-0 win wouldn't carry over to real Claude Code turns, which sit at depth. Then run the real-task benchmark. Q4_0 survives all three only if it passes both depths, then needs a quality gate (KLD/perplexity vs f16 at 32K context, plus tool-call JSON validity on a replayed session) before default use — Q4 KV is the setting most likely to degrade tool calls quietly.
-
-
+**Long-fill resolution:** q8_0 long-fill retraction is resolved as a workload tradeoff. q8_0 prefill loses ~3.4× to f16 at depth; q8_0 gen wins ~1.7× at depth. Per-turn math: q8_0 wins only when output tokens exceed about 0.78× the new prompt tokens (extra prefill cost 0.143 s/token vs output savings 0.183 s/token). Cache-warm turns with small prompts and long answers favor q8_0; turns that append large file reads favor f16. Settle with the real-traffic replay.
 ---
 
 ## Prompt-cache reuse check — VERIFIED
@@ -160,15 +154,26 @@ Direct llama-server and bench_api agree (~9-10 t/s generation). The earlier **~1
 
 ### Order of execution
 
-### Order of execution
-
-1. **Fix compose `-hf` mismatch + single-server assertion (product bug).** DONE this session. compose `command` already derives `-hf` from `CCO_MODEL_FILE`; `.env.example` now defaults to Qwen3-4B (matching `.env`) so a fresh setup doesn't diverge. Added `Assert-CcoSingleServer` to `scripts\windows\common.ps1`, called after engine start (`Start-CcoEngine`) and after profile switch (`Ensure-CcoEngine`). Still to test: switching between two profiles (a load of a different model may be the trigger that spawns a stale server).
+1. **Fix compose `-hf` mismatch + single-server assertion (product bug).** DONE this session. compose `command` already derives `-hf` from `CCO_MODEL_FILE`; `.env.example` now defaults to Qwen3-4B (matching `.env`) so a fresh setup doesn't diverge. Added `Assert-CcoSingleServer` to `scripts\windows\common.ps1`, called after engine start (`Start-CcoEngine`) and after profile switch (`Ensure-CcoEngine`). Negative test passed (dummy second llama-server raised count to 2, assertion would fail). Profile-switch round trip tested (f16 → q4_0 → f16): exactly 1 server each way.
 
 2. **Prefill quant test** — Q4_0 vs IQ4_XS via `llama-bench -p 512`. Prefill is the dominant cost (~74% of the real task), so this still has the highest upside.
 
-3. **Real-traffic replay** — cache reuse (`--cache-ram`, `-np 2`, `--cache-reuse`) with side requests; per-turn end-to-end f16 vs q8_0 timed for real Claude Code turns (new prompt tokens, output tokens, depth); ngram n-max 4 on real edits (the deciding test for the edit profile). Also confirm how large the real Claude Code prompt is (system plus tools).
+3. **Real-traffic replay** — `tests\tuning\replay.py` built (record + replay modes) plus four engine configs under `config\profiles\experiments\replay-*.json` (f16, q8_0, q4_0, f16+ngram n-max 4, all `-t 8 -tb 8`). Replay now streams each turn (`stream: true` SSE) so it reports per-turn `total_s` (the gate), `ttft`, `gen_tps` (decode-only: predicted over `total_s - ttft`), `prompt_tps`, `prompt_n`, `cache_n`, `predicted_n`, plus tool-call JSON validity; per-session breakdown gives cold first-turn vs median warm turn. Recording sessions write JSONL to `tests/tuning/recordings/` (gitignored — sessions may contain local paths/file contents/secrets).
 
-4. **Set new defaults** (`-t 8 -tb 8`, plus ngram_mod n-max 4 edit profile) and re-run `tune-profiles` so real-task numbers back them up.
+   **Last synthetic run** (4-turn create/edit/read/search, one run each — NOT decisive; re-run with real sessions + `runs>=3` interleaved):
+
+   | Config | gen mean | vs f16 | total_time |
+   |--------|----------|--------|------------|
+   | f16 | 6.0 t/s | baseline | 21.0 s |
+   | q8_0 | 4.9 t/s | −18 % | 20.8 s |
+   | ngram4 | 5.6 t/s | −7 % | 22.6 s |
+   | q4_0 | 4.8 t/s | −20 % | 24.4 s |
+
+   f16 and q8_0 tie on total time (21.0 vs 20.8 s); the gen-rate gap is a diagnostic, not the gate. Tool-call validity was 0/0 because the session used prose responses — the quality gate needs real Claude Code tool calls.
+
+   Still to do: record 3-5 real Claude Code sessions via `replay.py record <port> <out_file>` with `ANTHROPIC_BASE_URL` pointed at the proxy, covering create/edit/read/search plus side requests; verify the proxy captures streaming, the full `tools` array, and per-request model names. Re-run replay with `runs>=3` interleaved and report per session: cold first-turn time, median warm-turn time, total time, tool-call validity, `cache_n` per turn. Add cache configs: f16 with `--cache-ram`, and f16 with `-np 2`. First action: run one real prompt through the proxy and read the first request's total prompt tokens — if it is ~10K+, a cold start is minutes and slot save/restore for the static prefix becomes the top item.
+
+4. **Set new defaults** (`-t 8 -tb 8`, plus ngram_mod n-max 4 edit profile) and re-run `tune-profiles` as the approving test.
 
 5. **Target decision.** Clean generation is about 10 t/s, so the 10 t/s target is met. 20 needs the sparse-model step.
 

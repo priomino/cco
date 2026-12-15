@@ -28,9 +28,9 @@ Clean-arm re-test (3 interleaved rounds, one verified Qwen3-4B server per run):
 |---------|---------------|---------------|--------------|------------|-------|
 | base | f16 KV, 6 threads, defaults | **8.9 ± 0.4** (range 8.3-9.2, n=3) | **9.9 ± 0.2** (range 9.7-10.1, n=3) | 34.4 | Clean arms, 3 runs |
 | base_clean | f16 KV, 6 threads, defaults, Qwen3-4B startup model | **9.0 ± 0.6** (range 8.3-9.6, n=3) | — | 35.8 | From engine-gap test, clean arms |
-| kvq4_0 | Q4_0 KV cache, -tb 12 | 5.5 | 5.5 | 23.2 | RSS 4.93 GiB (vs 6.18 f16) — confounded, re-verify |
+| kvq4_0 | Q4_0 KV cache, -tb 12 | 5.5 | 5.5 | 23.2 | RSS 4.93 GiB — confounded; clean depth-0 llama-bench: pp 30.66 (0.72× f16), gen 10.63 (0.90× f16) |
 | kvq4_1 | Q4_1 KV cache, -tb 12 | 5.4 | 5.4 | 22.9 | RSS 4.98 GiB — confounded, re-verify |
-| kvq8 | Q8_0 KV cache, -tb 12 | 5.6 | 5.6 | 23.2 | RSS 5.36 GiB — confounded, re-verify |
+| kvq8 | Q8_0 KV cache, -tb 12 | 5.6 | 5.6 | 23.2 | RSS 5.36 GiB — confounded; clean depth-0 llama-bench: pp 32.78 (0.77× f16), gen 10.91 (0.92× f16) |
 | kviq4_nl | IQ4_NL KV cache | 4.4 | 4.4 | 16.9 | Loads fine on this build — confounded, re-verify |
 | ngram_simple | n-gram speculation | **8.8** (range 8.5-9.2, n=3) | **10.5** (range 9.8-11.1, n=3) | 35.5 | Clean: +6% copy over base |
 | ngram_mod | n-gram-mod speculation | **8.8** (range 8.4-9.0, n=3) | **10.7** (range 10.4-11.2, n=3) | 35.4 | Clean: +8% copy over base |
@@ -49,7 +49,7 @@ Key findings:
 
 2. **draft03_n3_q3 does NOT help on clean arms**: copy 9.2 t/s vs base 9.9 t/s — slower, not faster. Story flat at 8.9. Requires a second model file in memory. **Not recommended.**
 
-3. **Q4 KV cache (q4_0)** is a clear speed win at depth 0: prefill 32.36 vs ~20.2 t/s (~1.6×) and gen 10.98 vs ~8-10 t/s (llama-bench, clean). Uses less memory (4.93 vs 6.18 GiB RSS). It's both a speed and capacity tool. Needs quality gate (KLD/perplexity at 32K context) before default use. q4_1/q4_0 contended gen numbers (5.4-5.5) were measured under the stale-7B confound; q8_0 long-fill ran during confound too but now re-verified clean.
+3. **Q4 KV cache is a capacity tool, speed unverified.** Clean depth-0 llama-bench: f16 pp512 = 42.70 t/s / tg128 = 11.82 t/s; q4_0 pp512 = 30.66 t/s (0.72× f16) / tg128 = 10.63 t/s (0.90× f16); q8_0 pp512 = 32.78 t/s / tg128 = 10.91 t/s. Quantized KV *costs* prefill (~0.7-0.8× f16) at depth 0, consistent with public findings and with earlier real-task results (q4_0 73.5 s vs f16 50.5 s). A depth-0 win wouldn't carry to real Claude Code turns anyway, which sit at depth — at depth 7000, q8_0 prefill already lost 3.4× vs f16. Q4 KV needs: clean interleaved f16/q4_0/q8_0 at depth 0 AND depth 7000 (three rounds each), then a quality gate (KLD/perplexity vs f16 at 32K context, plus tool-call JSON validity on a replayed session) before default use. Q4 KV is the setting most likely to degrade tool calls quietly. Until then: **capacity tool, not a speed tool.**
 
 4. **kviq4_nl loads fine** at 4.4 t/s on this build (slower than f16). Earlier "-1 s" failure was on an older engine build. **Confounded.**
 
@@ -105,13 +105,9 @@ Test: `llama-bench -m /models/Qwen3-4B-Instruct-2507-IQ4_XS.gguf -p 512 -n 128 -
 - **Do not mix K and V types** — one report saw mixed f16/q8_0 drop to ~12.7 t/s from 37.
 - **Long-fill is now resolved:** f16 wins prefill, q8_0 wins depth-generation; pick based on real turn mix (replay decides). Mark q8_0 long-fill retraction resolved as a workload tradeoff.
 
-**Prefill quant test — Q4_0 vs IQ4_XS at depth 0 (`llama-bench -p 512`):**
-| KV type | Prompt t/s @ d0 | Gen t/s @ d0 |
-|---------|-----------------|--------------|
-| f16 | ~20.2 (bench_api base_clean) | ~8-10 (bench_api gen) |
-| q4_0 | 32.36 ± 0.75 | 10.98 ± 0.19 |
+**Prefill quant test — KV type comparison is open.** The q4_0 row (32.36 ± 0.75 prompt, 10.98 ± 0.19 gen) was compared against an uncontended f16 baseline (~20.2 t/s) that doesn't match clean f16 grid numbers (37-43 prompt t/s, 9.3-10.2 gen). Against clean f16, q4_0 prefill is likely 0.75-0.85×, not 1.6×, consistent with public findings that quantized KV costs prefill. The generation gain (10.98 vs f16 9.3-10.2) is not established as like-for-like. **Revert: Q4_0 KV is a capacity tool, speed unverified.**
 
-Q4_0 KV cache is ~1.6× faster prefill and faster generation at depth 0 (10.98 t/s vs ~8-10), while cutting memory. Prefill is the dominant real-task cost, so Q4_0 KV is the clearest speed win measured — but it still needs the quality gate (KLD/perplexity at 32K context) before default use.
+**Re-do needed:** run f16, q4_0, q8_0 KV interleaved in one session, three rounds each, same `-t 8 -tb 8`, mean and range, at depth 0 and depth 7000. At depth, quantized KV prefill already lost 3.4× for q8_0; q4_0 is likely worse. A depth-0 win wouldn't carry over to real Claude Code turns, which sit at depth. Then run the real-task benchmark. Q4_0 survives all three only if it passes both depths, then needs a quality gate (KLD/perplexity vs f16 at 32K context, plus tool-call JSON validity on a replayed session) before default use — Q4 KV is the setting most likely to degrade tool calls quietly.
 
 
 ---

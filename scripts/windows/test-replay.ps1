@@ -7,24 +7,138 @@
 # one llama-server, and logs host state (CPU load, clock) per run.
 #
 # Usage: powershell -ExecutionPolicy Bypass -File .\test-replay.ps1
-#   [-Configs f16,q8_0,ngram4,q4_0] [-Runs 3]
+#   [-Configs f16,q8_0,q4_0,ngram4] [-Runs 3]
+#
+#   [-Record] [-RecordPort 9999] [-RecordOut /tmp/cco-realtime-session.jsonl]
+#
+# -Record starts the replay.py record proxy inside the engine container and
+#   leaves it running so Claude Code (with ANTHROPIC_BASE_URL pointed at the
+#   proxy) can record a real session. Then it prints the first request's
+#   total prompt tokens from the recording so you can judge cold-start cost.
+#
+# -ReadTokens prints the first request's prompt_tokens/completion_tokens from
+#   a previously recorded recording.
 #
 [CmdletBinding(PositionalBinding = $false)]
 param(
   [string]$Configs = 'f16,q8_0,q4_0,ngram4',
-  [int]$Runs = 3
+  [int]$Runs = 3,
+  [switch]$Record,
+  [switch]$ReadTokens,
+  [int]$RecordPort = 9999,
+  [string]$RecordOut = '/tmp/cco-realtime-session.jsonl'
 )
 $ErrorActionPreference = 'Continue'
+
 $here = if ($PSScriptRoot) { $PSScriptRoot } else { 'C:\projects\claude-code-offline\scripts\windows' }
 . (Join-Path $here 'common.ps1')
 $u8 = New-Object System.Text.UTF8Encoding($false)
-$replayPy = Join-Path $CcoRoot 'tests\tuning\replay.py'
 $CcoPython = '/home/cco/.unsloth/studio/unsloth_studio/bin/python'
+$replayPy = Join-Path $CcoRoot 'tests\tuning\replay.py'
 
 function Finish([int]$code) {
   Write-Host ""
   Write-Host "=== TEST-REPLAY COMPLETE (exit $code) ==="
   exit $code
+}
+
+# Record mode: start replay.py record proxy inside the engine container and
+# expose it to the host so Claude Code can record a real session.
+if ($Record) {
+  Section "Record mode"
+
+  # Ensure replay.py is inside the container.
+  $replaySrc = Join-Path $CcoRoot 'tests\tuning\replay.py'
+  $c = Run-Docker ("cp `"$replaySrc`" " + $CcoContainer + ":/tmp/replay.py") 30 $null 2
+  if ($c.Exit -ne 0) { "Could not copy replay.py into container:`n$($c.Text)"; Finish 6 }
+
+  # Start the record proxy inside the container (background, detached).
+  # $CcoPython is the full path to the container's python (python is not on PATH).
+  Write-Host "Starting record proxy on port $RecordPort inside $CcoContainer..."
+  $c = Run-Docker ("exec -d " + $CcoContainer + " " + $CcoPython + " /tmp/replay.py record " + $RecordPort + " " + $RecordOut) 30 $null 2
+  if ($c.Exit -ne 0) { "Could not start record proxy:`n$($c.Text)"; Finish 7 }
+  Write-Host $c.Text.Trim()
+
+  # exec -d returned success, so the proxy process is running; wait briefly for it to bind.
+  Start-Sleep -Seconds 3
+
+  # Start a forwarder sidecar so host port $RecordPort reaches the container.
+  # Runs on cco_net (same network as cco-engine-cpu) and publishes port $RecordPort,
+  # forwarding to cco-engine-cpu:$RecordPort via Docker DNS.
+  $fwdSrc = Join-Path $CcoRoot 'tests\tuning\port_forward.py'
+  $c = Run-Docker ("cp `"$fwdSrc`" " + $CcoContainer + ":/tmp/port_forward.py") 30 $null 2
+  if ($c.Exit -ne 0) { "Could not copy port_forward.py:`n$($c.Text)"; Finish 8 }
+
+  $fwName = 'cco-replay-forwarder'
+  Run-Docker ("rm -f " + $fwName) 10 $null 2 | Out-Null
+  # Start the forwarder sidecar on cco_net (same network as cco-engine-cpu) with the
+  # host port published. Keep it alive with tail, then copy port_forward.py in and
+  # launch it detached inside the container.
+  $c = Run-Docker ("run --name " + $fwName + " --network cco_net -p 0.0.0.0:" + $RecordPort + ":" + $RecordPort + " --rm -d cco-claude:cli tail -f /dev/null") 60 $null 2
+  if ($c.Exit -ne 0) { "Could not start forwarder container:`n$($c.Text)"; Finish 9 }
+  $c = Run-Docker ("cp `"$fwdSrc`" " + $fwName + ":/tmp/port_forward.py") 30 $null 2
+  if ($c.Exit -ne 0) { "Could not copy port_forward.py into forwarder:`n$($c.Text)"; Finish 9 }
+  $c = Run-Docker ("exec -d " + $fwName + " /usr/bin/python3 /tmp/port_forward.py " + [string]$RecordPort + " " + [string]$RecordPort) 30 $null 2
+  if ($c.Exit -ne 0) { "Could not start forwarder inside container:`n$($c.Text)"; Finish 9 }
+  Write-Host $c.Text.Trim()
+
+  Write-Host ""
+  Write-Host "=== RECORD PROXY READY ===" -ForegroundColor Cyan
+  $hostPort = [string]$RecordPort
+  $ctrPort = [string]$RecordPort
+  Write-Host ("Proxy: {0}:{1} -> engine 127.0.0.1:8888" -f $CcoContainer, $ctrPort)
+  Write-Host ("Host:  localhost:{0} (via forwarder sidecar {1})" -f $hostPort, $fwName)
+  Write-Host ("Recording to: {0} (inside container)" -f $RecordOut)
+  Write-Host ""
+  Write-Host "Next steps (you run these):"
+  Write-Host ("  1. Set ANTHROPIC_BASE_URL=http://localhost:{0} in Claude Code" -f $hostPort)
+  Write-Host "  2. Run one real Claude Code prompt (e.g. 'create a file that prints hello')"
+  Write-Host "  3. Come back and run this script again WITHOUT -Record to read the tokens:"
+  Write-Host '     powershell -ExecutionPolicy Bypass -File .\test-replay.ps1 -ReadTokens'
+  Write-Host ""
+  Write-Host "Then record 3-5 real sessions and re-run with -Configs f16,q8_0,q4_0,ngram4 -Runs 3."
+  Finish 0
+}
+
+# Read-only mode: print the first request's total prompt tokens from a
+# previously recorded session so you can judge cold-start cost.
+if ($ReadTokens) {
+  Section 'Read recorded tokens'
+  $py = "import json" + "`n" +
+        "p='" + $RecordOut + "'" + "`n" +
+        "try:" + "`n" +
+        "    with open(p) as f:" + "`n" +
+        "        line=f.readline()" + "`n" +
+        "    if not line:" + "`n" +
+        "        print('empty recording')" + "`n" +
+        "    else:" + "`n" +
+        "        t=json.loads(line)" + "`n" +
+        "        raw=t.get('response',{}).get('_raw','')" + "`n" +
+        "        usage=None" + "`n" +
+        "        for block in raw.split(chr(10)+chr(10)):" + "`n" +
+        "            for ln in block.splitlines():" + "`n" +
+        "                if ln.startswith('data: '):" + "`n" +
+        "                    s=ln[6:]" + "`n" +
+        "                elif ln.startswith('data:'):" + "`n" +
+        "                    s=ln[5:]" + "`n" +
+        "                else:" + "`n" +
+        "                    continue" + "`n" +
+        "                if s.strip()=='[DONE]': break" + "`n" +
+        "                try:" + "`n" +
+        "                    o=json.loads(s)" + "`n" +
+        "                except: continue" + "`n" +
+        "                u=o.get('usage') or o.get('message',{}).get('usage')" + "`n" +
+        "                if u: usage=u" + "`n" +
+        "        if usage:" + "`n" +
+        "            print('prompt_tokens=' + str(usage.get('input_tokens','?')))" + "`n" +
+        "            print('completion_tokens=' + str(usage.get('output_tokens','?')))" + "`n" +
+        "        else:" + "`n" +
+        "            print('no usage found in stream')" + "`n" +
+        "except Exception as e:" + "`n" +
+        "    print('error ' + str(e))"
+  $r = Run-Docker ("exec -i " + $CcoContainer + " " + $CcoPython + " -") 30 $py 2
+  Write-Host $r.Text.Trim()
+  Finish 0
 }
 
 # Map short config names to the profile JSON files under config/profiles/experiments.
@@ -237,9 +351,10 @@ foreach ($cfg in $configsSeen) {
   $cfgResults = $results | Where-Object { $_.config -eq $cfg -and $_.total_time -gt 0 }
   if ($cfgResults.Count -eq 0) { continue }
   $meanTime = ($cfgResults.total_time | Measure-Object -Average).Average
+  $rangeTime = ($cfgResults.total_time | Measure-Object -Maximum).Maximum - ($cfgResults.total_time | Measure-Object -Minimum).Minimum
   $meanGen = ($cfgResults.gen_mean | Measure-Object -Average).Average
   $validPct = if ($cfgResults.total_calls -gt 0) { [int](($cfgResults.valid_calls | Measure-Object -Sum).Sum / $cfgResults.total_calls * 100) } else { 0 }
-  Write-Host ("  {0,-8} runs={1,-3} total_s_mean={2:N1} gen_mean={3:N1} valid={4}%" -f $cfg, $cfgResults.Count, $meanTime, $meanGen, $validPct)
+  Write-Host ("  {0,-8} runs={1,-3} total_s_mean={2:N1} range={3:N1} gen_mean={4:N1} valid={5}%" -f $cfg, $cfgResults.Count, $meanTime, $rangeTime, $meanGen, $validPct)
 }
 
 Finish 0

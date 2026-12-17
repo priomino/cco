@@ -103,6 +103,14 @@ function Get-CcoKey {
 function Ensure-CcoEngine([int]$WaitSec = 300) {
   $st = Run-Docker "inspect -f `"{{.State.Status}}`" $CcoContainer" 20 $null 2
   if ($st.Exit -eq 0 -and $st.Text.Trim() -eq 'running') {
+    # Container is running — if the load log line rotated out (long-running engine),
+    # fall back to the health check so we don't wait 300 s for nothing.
+    $health = Get-CcoHealth
+    if ($health -eq 'healthy') {
+      Write-Host 'Engine is running and healthy.'
+      [void](Assert-CcoSingleServer "after engine start")
+      return $true
+    }
     $sw = [System.Diagnostics.Stopwatch]::StartNew()
     while ($sw.Elapsed.TotalSeconds -lt $WaitSec) {
       $logs = (Run-Docker "logs --tail 5000 $CcoContainer" 90).Text

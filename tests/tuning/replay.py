@@ -175,7 +175,7 @@ class ProxyHandler(BaseHTTPRequestHandler):
 
 def run_record(listen_port, out_file):
     ProxyHandler.out_file = out_file
-    server = ThreadingHTTPServer(("127.0.0.1", listen_port), ProxyHandler)
+    server = ThreadingHTTPServer(("0.0.0.0", listen_port), ProxyHandler)
     print("RECORD proxy listening on 127.0.0.1:%d -> %s; logging turns to %s"
           % (listen_port, BASE, out_file), flush=True)
     try:

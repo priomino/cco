@@ -162,6 +162,7 @@ class ProxyHandler(BaseHTTPRequestHandler):
         length = int(self.headers.get("Content-Length", "0"))
         body_bytes = self.rfile.read(length)
         path = self.path
+        request_at = time.time()  # when the client's request arrived at the proxy
 
         # Parse request body for logging (do this before forwarding).
         try:
@@ -183,6 +184,7 @@ class ProxyHandler(BaseHTTPRequestHandler):
                     turn = {
                         "session_id": os.environ.get("CCO_SESSION_ID", "session"),
                         "turn": ProxyHandler.turn_counter[0],
+                        "request_at": request_at,
                         "recorded_at": time.time(),
                         "path": path,
                         "request": req_json,

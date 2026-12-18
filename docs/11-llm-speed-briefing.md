@@ -176,11 +176,30 @@ Direct llama-server and bench_api agree (~9-10 t/s generation). The earlier **~1
 
    Controls applied: configs interleaved at run level (shuffled each round), KV slot erased before every run, single-server assertion passed before every config, host CPU/clock logged per run. ttft still reported as 0.00s on this synthetic session — the delta detector catches the first content token from the SSE stream, which llama-server may not emit separately from the role delta; fix or accept as needed.
 
-   Still to do: record 3-5 real Claude Code sessions via `replay.py record <port> <out_file>` with `ANTHROPIC_BASE_URL` pointed at the proxy, covering create/edit/read/search plus side requests; verify the proxy captures streaming, the full `tools` array, and per-request model names. Re-run replay with `runs>=3` interleaved and report per session: cold first-turn time, median warm-turn time, total time, tool-call validity, `cache_n` per turn. Add cache configs: f16 with `--cache-ram`, and f16 with `-np 2`. First action: run one real prompt through the proxy and read the first request's total prompt tokens — if it is ~10K+, a cold start is minutes and slot save/restore for the static prefix becomes the top item.
+   Still to do: record 3-5 real Claude Code sessions via `replay.py record <port> <out_file>` with `ANTHROPIC_BASE_URL` pointed at the proxy, covering create/edit/read/search plus side requests; verify the proxy captures streaming, the full `tools` array, and per-request model names. Re-run replay with `runs>=3` interleaved and report per session: cold first-turn time, median warm-turn time, total time, tool-call validity, `cache_n` per turn. Add cache configs: f16 with `--cache-ram`, and f16 with `-np 2`. **Cold start is confirmed as minutes** (see evidence below), so slot save/restore for the static prefix is now the top item — pre-warm the stable prefix once and persist its KV state to disk so restarts cost seconds, not 10 minutes.
 
 4. **Set new defaults** (`-t 8 -tb 8`, plus ngram_mod n-max 4 edit profile) and re-run `tune-profiles` as the approving test.
 
-5. **Target decision.** Clean generation is about 10 t/s, so the 10 t/s target is met. 20 needs the sparse-model step.
+5. **Target decision.** Clean generation is about 10 t/s at depth 0 (empty context), so the 10 t/s target holds for shallow turns. At realistic depth (~11.5K prompt tokens), warm-turn generation falls to ~1.3-1.4 t/s: turn 1 of the recorded session decoded 33 tokens in ~25 s, turn 2 decoded 38 tokens in ~27 s after a 689 ms prompt evaluation. Warm turns are decode-dominated at depth, so `total_s` (not tokens/s) remains the right gate. 20 t/s needs the sparse-model step.
+
+**Cold start is minutes, not seconds** (verified against llama-server's own log lines, `/home/cco/.unsloth/studio/logs/llama-server/llama-*.log` inside `cco-engine-cpu`):
+
+```
+slot operator(): id  0 | task 9 | new prompt, n_ctx_slot = 32768, n_keep = 0, task.n_tokens = 11487
+slot operator(): id  0 | task 9 | cached n_tokens = 0, memory_seq_rm [0, end)
+slot print_timing: id  0 | task 9 | prompt eval time =  588648.82 ms / 11487 tokens (   19.51 tokens per second)
+slot print_timing: id  0 | task 9 |        eval time =   24788.57 ms /    33 tokens (  774.64 ms per token)
+slot print_timing: id  0 | task 9 |       total time =  613437.39 ms / 11520 tokens
+```
+
+- `cached n_tokens = 0` → truly cold, no prompt-cache hit
+- Prompt eval alone ≈ 9.8 minutes (11,487 tokens at ~19.5 t/s averaged over depth)
+- Total turn 1 ≈ 10.2 minutes (≈25 s of that is its 33 output tokens at ~1.3 t/s)
+- Turns 2-3 were warm-cache hits (27.8s and 43.3s) — the recording's earlier timings were warm turns misread as turn 1; this is the contradiction, now resolved
+
+A cold 11.5K prefill is ~10 minutes. Cutting the prompt to ~1.1K brings cold start to roughly 30-40 s and restores warm-turn generation to ~8-9 t/s — prompt size is the dominant lever, ahead of KV type or model choice.
+
+**What this changes for ordering:** pre-warm the stable prefix once and persist its KV state to disk so restarts cost seconds. Build it in the background at start-up with a status flag; don't count it against first-use latency. KV type and model re-decision should happen *after* the prefix is sized: at depth 7000 q8_0 decoded ~1.74× faster than f16, but a cold q8_0 prefill costs ~3× longer — only worth it if the prefix is persisted so cold prefill is paid once.
 
 6. **Drop `kviq4_nl`.** Q4 KV types lose prefill and have no measured upside.
 

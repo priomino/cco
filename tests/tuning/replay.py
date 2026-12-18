@@ -108,7 +108,11 @@ class ProxyHandler(BaseHTTPRequestHandler):
         Injects the engine's own Authorization header so the client (Claude Code)
         can use a dummy ANTHROPIC_AUTH_TOKEN while the proxy authenticates with
         the real engine key (already read at startup).
+
+        Returns (status, resp_headers, resp_body, usage, ttft) where ttft is the
+        engine-side time-to-first-content-token in seconds (None if not found).
         """
+        t0 = time.time()
         headers = {k: v for k, v in self.headers.items()
                    if k.lower() not in ("host", "content-length")}
         headers["Authorization"] = "Bearer " + KEY
@@ -120,6 +124,7 @@ class ProxyHandler(BaseHTTPRequestHandler):
                 resp_headers = dict(r.headers)
                 usage = None
                 body_chunks = []
+                ttft = None
                 for raw in r:
                     body_chunks.append(raw)
                     line = raw.decode("utf-8", "replace").strip()
@@ -140,13 +145,18 @@ class ProxyHandler(BaseHTTPRequestHandler):
                             u = obj.get("usage") or obj.get("message", {}).get("usage")
                             if u:
                                 usage = u
+                            if ttft is None:
+                                delta = obj.get("delta") or {}
+                                if isinstance(delta, dict) and delta.get("content"):
+                                    ttft = time.time() - t0
                 resp_body = b"".join(body_chunks)
         except urllib.error.HTTPError as e:
             status = e.code
             resp_headers = dict(e.headers)
             usage = None
             resp_body = e.read()
-        return status, resp_headers, resp_body, usage
+            ttft = None
+        return status, resp_headers, resp_body, usage, ttft
 
     def _echo(self, status, resp_headers, resp_body):
         self.send_response(status)
@@ -170,7 +180,7 @@ class ProxyHandler(BaseHTTPRequestHandler):
         except Exception:
             req_json = {"_raw": body_bytes.decode("utf-8", "replace")[:2000]}
 
-        status, resp_headers, resp_body, usage = self._forward("POST", path, body_bytes)
+        status, resp_headers, resp_body, usage, ttft = self._forward("POST", path, body_bytes)
 
         # Log /v1/messages exchanges as complete turns.
         path_no_query = path.split("?", 1)[0]
@@ -186,6 +196,8 @@ class ProxyHandler(BaseHTTPRequestHandler):
                         "turn": ProxyHandler.turn_counter[0],
                         "request_at": request_at,
                         "recorded_at": time.time(),
+                        "ttft": round(ttft, 4) if ttft is not None else None,
+                        "duration": round(time.time() - request_at, 4),
                         "path": path,
                         "request": req_json,
                         "response": resp_json,
@@ -202,7 +214,7 @@ class ProxyHandler(BaseHTTPRequestHandler):
         self._echo(status, resp_headers, resp_body)
 
     def do_GET(self):
-        status, resp_headers, resp_body, usage = self._forward("GET", self.path, b"")
+        status, resp_headers, resp_body, usage, ttft = self._forward("GET", self.path, b"")
         self._echo(status, resp_headers, resp_body)
 
 

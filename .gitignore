@@ -32,6 +32,9 @@ config/approved-projects.json
 session_*.txt
 tests/tuning/recordings/
 
+# Python bytecode caches
+__pycache__/
+
 # operational seed/queue lists - scripts populate these, not committed
 config/*.txt
 

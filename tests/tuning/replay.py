@@ -103,74 +103,105 @@ class ProxyHandler(BaseHTTPRequestHandler):
         return
 
     def _forward(self, method, path, body_bytes):
+        """Forward to the engine, capture the full response body and SSE usage.
+
+        Injects the engine's own Authorization header so the client (Claude Code)
+        can use a dummy ANTHROPIC_AUTH_TOKEN while the proxy authenticates with
+        the real engine key (already read at startup).
+        """
+        headers = {k: v for k, v in self.headers.items()
+                   if k.lower() not in ("host", "content-length")}
+        headers["Authorization"] = "Bearer " + KEY
         req = urllib.request.Request(BASE + path, data=body_bytes, method=method,
-                                     headers={k: v for k, v in self.headers.items()
-                                              if k.lower() not in ("host", "content-length")})
+                                     headers=headers)
         try:
             with urllib.request.urlopen(req, timeout=900) as r:
-                resp_body = r.read()
                 status = r.status
                 resp_headers = dict(r.headers)
+                usage = None
+                body_chunks = []
+                for raw in r:
+                    body_chunks.append(raw)
+                    line = raw.decode("utf-8", "replace").strip()
+                    if line.startswith("data: "):
+                        payload = line[6:]
+                    elif line.startswith("data:"):
+                        payload = line[5:]
+                    else:
+                        payload = None
+                    if payload is not None:
+                        if payload.strip() == "[DONE]":
+                            break
+                        try:
+                            obj = json.loads(payload)
+                        except Exception:
+                            obj = None
+                        if isinstance(obj, dict):
+                            u = obj.get("usage") or obj.get("message", {}).get("usage")
+                            if u:
+                                usage = u
+                resp_body = b"".join(body_chunks)
         except urllib.error.HTTPError as e:
-            resp_body = e.read()
             status = e.code
             resp_headers = dict(e.headers)
-        return status, resp_headers, resp_body
+            usage = None
+            resp_body = e.read()
+        return status, resp_headers, resp_body, usage
+
+    def _echo(self, status, resp_headers, resp_body):
+        self.send_response(status)
+        for k, v in resp_headers.items():
+            if k.lower() in ("content-encoding", "transfer-encoding", "connection"):
+                continue
+            self.send_header(k, str(v))
+        self.send_header("Content-Length", str(len(resp_body)))
+        self.end_headers()
+        self.wfile.write(resp_body)
 
     def do_POST(self):
         length = int(self.headers.get("Content-Length", "0"))
         body_bytes = self.rfile.read(length)
         path = self.path
 
-        status, resp_headers, resp_body = self._forward("POST", path, body_bytes)
+        # Parse request body for logging (do this before forwarding).
+        try:
+            req_json = json.loads(body_bytes.decode("utf-8", "replace")) if body_bytes.strip() else {}
+        except Exception:
+            req_json = {"_raw": body_bytes.decode("utf-8", "replace")[:2000]}
+
+        status, resp_headers, resp_body, usage = self._forward("POST", path, body_bytes)
 
         # Log /v1/messages exchanges as complete turns.
-        if path == "/v1/messages" or path.endswith("/v1/messages"):
+        path_no_query = path.split("?", 1)[0]
+        if path_no_query == "/v1/messages" or path_no_query.endswith("/v1/messages"):
             try:
-                req_json = json.loads(body_bytes.decode("utf-8", "replace")) if body_bytes.strip() else {}
-            except Exception:
-                req_json = {"_raw": body_bytes.decode("utf-8", "replace")[:2000]}
-            try:
-                resp_json = json.loads(resp_body.decode("utf-8", "replace")) if resp_body.strip() else {}
-            except Exception:
-                resp_json = {"_raw": resp_body.decode("utf-8", "replace")[:2000]}
-            with ProxyHandler.lock:
-                ProxyHandler.turn_counter[0] += 1
-                turn = {
-                    "session_id": os.environ.get("CCO_SESSION_ID", "session"),
-                    "turn": ProxyHandler.turn_counter[0],
-                    "recorded_at": time.time(),
-                    "path": path,
-                    "request": req_json,
-                    "response": resp_json,
-                    "http_status": status,
-                }
-                line = json.dumps(turn, ensure_ascii=False)
-                with open(ProxyHandler.out_file, "a", encoding="utf-8") as f:
-                    f.write(line + "\n")
+                # Build a JSON-ish response record from the captured usage + raw stream.
+                resp_body_text = resp_body.decode("utf-8", "replace")
+                resp_json = {"_stream": True, "usage": usage, "body": resp_body_text[:2000]}
+                with ProxyHandler.lock:
+                    ProxyHandler.turn_counter[0] += 1
+                    turn = {
+                        "session_id": os.environ.get("CCO_SESSION_ID", "session"),
+                        "turn": ProxyHandler.turn_counter[0],
+                        "recorded_at": time.time(),
+                        "path": path,
+                        "request": req_json,
+                        "response": resp_json,
+                        "http_status": status,
+                    }
+                    line = json.dumps(turn, ensure_ascii=False)
+                    with open(ProxyHandler.out_file, "a", encoding="utf-8") as f:
+                        f.write(line + "\n")
+                        f.flush()
+            except Exception as e:
+                print("LOGGING ERROR: %r" % (e,), flush=True)
 
         # Echo the engine's response back to the client.
-        data = resp_body if isinstance(resp_body, bytes) else resp_body.encode("utf-8")
-        self.send_response(status)
-        for k, v in resp_headers.items():
-            if k.lower() in ("content-encoding", "transfer-encoding", "connection"):
-                continue
-            self.send_header(k, str(v))
-        self.send_header("Content-Length", str(len(data)))
-        self.end_headers()
-        self.wfile.write(data)
+        self._echo(status, resp_headers, resp_body)
 
     def do_GET(self):
-        status, resp_headers, resp_body = self._forward("GET", self.path, b"")
-        data = resp_body if isinstance(resp_body, bytes) else resp_body.encode("utf-8")
-        self.send_response(status)
-        for k, v in resp_headers.items():
-            if k.lower() in ("content-encoding", "transfer-encoding", "connection"):
-                continue
-            self.send_header(k, str(v))
-        self.send_header("Content-Length", str(len(data)))
-        self.end_headers()
-        self.wfile.write(data)
+        status, resp_headers, resp_body, usage = self._forward("GET", self.path, b"")
+        self._echo(status, resp_headers, resp_body)
 
 
 def run_record(listen_port, out_file):
@@ -221,6 +252,8 @@ def first_prompt_tokens(sessions, order):
             req = turn.get("request", {})
             usage = turn.get("response", {}).get("usage", {})
             pt = usage.get("prompt_tokens")
+            if pt is None:
+                pt = usage.get("input_tokens")
             if pt is None:
                 # try to count from messages
                 pt = count_prompt_tokens(req.get("messages", []))

@@ -113,27 +113,12 @@ if ($ReadTokens) {
         "        print('empty recording')" + "`n" +
         "    else:" + "`n" +
         "        t=json.loads(line)" + "`n" +
-        "        raw=t.get('response',{}).get('_raw','')" + "`n" +
-        "        usage=None" + "`n" +
-        "        for block in raw.split(chr(10)+chr(10)):" + "`n" +
-        "            for ln in block.splitlines():" + "`n" +
-        "                if ln.startswith('data: '):" + "`n" +
-        "                    s=ln[6:]" + "`n" +
-        "                elif ln.startswith('data:'):" + "`n" +
-        "                    s=ln[5:]" + "`n" +
-        "                else:" + "`n" +
-        "                    continue" + "`n" +
-        "                if s.strip()=='[DONE]': break" + "`n" +
-        "                try:" + "`n" +
-        "                    o=json.loads(s)" + "`n" +
-        "                except: continue" + "`n" +
-        "                u=o.get('usage') or o.get('message',{}).get('usage')" + "`n" +
-        "                if u: usage=u" + "`n" +
-        "        if usage:" + "`n" +
-        "            print('prompt_tokens=' + str(usage.get('input_tokens','?')))" + "`n" +
-        "            print('completion_tokens=' + str(usage.get('output_tokens','?')))" + "`n" +
+        "        u=t.get('response',{}).get('usage',{})" + "`n" +
+        "        if u:" + "`n" +
+        "            print('prompt_tokens=' + str(u.get('input_tokens','?')))" + "`n" +
+        "            print('completion_tokens=' + str(u.get('output_tokens','?')))" + "`n" +
         "        else:" + "`n" +
-        "            print('no usage found in stream')" + "`n" +
+        "            print('no usage found in recording')" + "`n" +
         "except Exception as e:" + "`n" +
         "    print('error ' + str(e))"
   $r = Run-Docker ("exec -i " + $CcoContainer + " " + $CcoPython + " -") 30 $py 2

@@ -180,7 +180,7 @@ Direct llama-server and bench_api agree (~9-10 t/s generation). The earlier **~1
 
 4. **Set new defaults** (`-t 8 -tb 8`, plus ngram_mod n-max 4 edit profile) and re-run `tune-profiles` as the approving test.
 
-5. **Target decision.** Clean generation is about 10 t/s at depth 0 (empty context), so the 10 t/s target holds for shallow turns. At realistic depth (~11.5K prompt tokens), warm-turn generation falls to ~1.3-1.4 t/s: turn 1 of the recorded session decoded 33 tokens in ~25 s, turn 2 decoded 38 tokens in ~27 s after a 689 ms prompt evaluation. Warm turns are decode-dominated at depth, so `total_s` (not tokens/s) remains the right gate. 20 t/s needs the sparse-model step.
+5. **Target decision.** Clean generation is about 10 t/s at depth 0 (empty context), so the 10 t/s target holds for shallow turns. At realistic depth (~11.5K prompt tokens), warm-turn generation falls to ~1.3-1.4 t/s: turn 1 of the recorded session decoded 33 tokens in ~25 s, turn 2 decoded 38 tokens in ~27 s after a 689 ms prompt evaluation (one session, 33-41 output tokens per turn — re-measure with `llama-bench -d 11500` before treating it as definitive). Warm turns are decode-dominated at depth, so `total_s` (not tokens/s) remains the right gate. 20 t/s needs the sparse-model step.
 
 **Cold start is minutes, not seconds** (verified against llama-server's own log lines, `/home/cco/.unsloth/studio/logs/llama-server/llama-*.log` inside `cco-engine-cpu`):
 
@@ -197,7 +197,7 @@ slot print_timing: id  0 | task 9 |       total time =  613437.39 ms / 11520 tok
 - Total turn 1 ≈ 10.2 minutes (≈25 s of that is its 33 output tokens at ~1.3 t/s)
 - Turns 2-3 were warm-cache hits (27.8s and 43.3s) — the recording's earlier timings were warm turns misread as turn 1; this is the contradiction, now resolved
 
-A cold 11.5K prefill is ~10 minutes. Cutting the prompt to ~1.1K brings cold start to roughly 30-40 s and restores warm-turn generation to ~8-9 t/s — prompt size is the dominant lever, ahead of KV type or model choice.
+A cold 11.5K prefill is ~10 minutes. Cutting the prompt to ~1.1K brings cold start to roughly 30-40 s and restores warm-turn generation to ~8-9 t/s — prompt size is the dominant lever, ahead of KV type or model choice (if the trimmed configuration ships and its tool calls still work).
 
 **What this changes for ordering:** pre-warm the stable prefix once and persist its KV state to disk so restarts cost seconds. Build it in the background at start-up with a status flag; don't count it against first-use latency. KV type and model re-decision should happen *after* the prefix is sized: at depth 7000 q8_0 decoded ~1.74× faster than f16, but a cold q8_0 prefill costs ~3× longer — only worth it if the prefix is persisted so cold prefill is paid once.
 

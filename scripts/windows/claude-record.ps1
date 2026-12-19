@@ -73,6 +73,10 @@ $envFile  = Join-Path $CcoRoot 'docker\claude\claude.env'
 $modeFile = Join-Path $CcoRoot "docker\claude\mode-$Mode.env"
 if (-not (Test-Path $modeFile)) { "Mode file not found: $modeFile"; exit 3 }
 
+# Match the shipped launcher: context cap from the active engine profile.
+$pctx = Get-CcoProfileContext
+$ctxArg = "-e CLAUDE_CODE_MAX_CONTEXT_TOKENS=$(if ($pctx -gt 0) { $pctx } else { 32768 }) "
+
 $appendBare = 'You work in /workspace. Create new files with the Bash tool (for example cat > name <<''EOF'' ... EOF) and change existing files with the Edit tool. Never only print file contents in your answer: save them, then tell the user the file path.'
 $appendLean = 'You work in /workspace. To create a new file you MUST call the Write tool, and to change an existing file you MUST call the Edit tool. Never only print file contents in your answer. After saving, tell the user the file path.'
 $modeAppend = switch ($Mode) { 'bare' { $appendBare } 'lean' { $appendLean } default { '' } }
@@ -145,6 +149,7 @@ $createArgs = "create $tty --name $name --network cco_net --workdir /workspace "
   "--add-host host.docker.internal:host-gateway " +
   "--env-file `"$envFile`" --env-file `"$modeFile`" " +
   "-e ANTHROPIC_BASE_URL=http://cco-engine-cpu:9999 -e ANTHROPIC_AUTH_TOKEN=dummy " +
+  $ctxArg +
   "-e ANTHROPIC_MODEL=$model -e ANTHROPIC_DEFAULT_HAIKU_MODEL=$model -e ANTHROPIC_DEFAULT_SONNET_MODEL=$model -e ANTHROPIC_DEFAULT_OPUS_MODEL=$model -e CLAUDE_CODE_SUBAGENT_MODEL=$model " +
   "--label com.claude-code-offline.project=cco ${img}:cli cco-claude-entry"
 $r = Run-Docker $createArgs 60 $null 2

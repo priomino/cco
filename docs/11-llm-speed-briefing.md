@@ -208,7 +208,7 @@ Untrimmed ~11.5K prompt (plain claude -p, not what CCO ships):
 - Minutes of cold start appear only with an untrimmed prompt (~11.5K) or after large tool results (Turn 7: 30,791-char tool result ≈ 11,017 tokens, 11 min prefill + 6 min generation at ~1.5 t/s = 17.9 min total).
 - Possible mitigations for large tool results: steer the model to read narrowly (line ranges, targeted searches) through CLAUDE.md / system prompt; deterministic truncation of tool results in the proxy layer (cap ~2K tokens with a "truncated, request a range" marker, must be deterministic to preserve cache reuse); offer a clear "start a fresh session" path since after turn 7 every later turn sits at 12K depth.
 
-**KV type:** f16 stays the default. At 1.1K depth KV type doesn't matter; at Turn 7's ~12K depth, per depth-7000 figures f16 (~900 s) beats q8_0 (~2,400 s) by a lot on cold prefill, and f16 also wins on warm generation. Close that item.
+**KV type:** f16 stays the default. At 1.1K depth KV type doesn't matter; at Turn 7's ~12K depth, per depth-7000 figures f16 (~900 s per-turn est., extrapolated) beats q8_0 (~2,400 s per-turn est., extrapolated) by a lot on cold prefill, and f16 also wins on warm generation. These are depth-7000 extrapolations, not measured at 12K. Close that item.
 
 6. **Drop `kviq4_nl`.** Q4 KV types lose prefill and have no measured upside.
 

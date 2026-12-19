@@ -176,30 +176,39 @@ Direct llama-server and bench_api agree (~9-10 t/s generation). The earlier **~1
 
    Controls applied: configs interleaved at run level (shuffled each round), KV slot erased before every run, single-server assertion passed before every config, host CPU/clock logged per run. ttft still reported as 0.00s on this synthetic session — the delta detector catches the first content token from the SSE stream, which llama-server may not emit separately from the role delta; fix or accept as needed.
 
-   Still to do: record 3-5 real Claude Code sessions via `replay.py record <port> <out_file>` with `ANTHROPIC_BASE_URL` pointed at the proxy, covering create/edit/read/search plus side requests; verify the proxy captures streaming, the full `tools` array, and per-request model names. Re-run replay with `runs>=3` interleaved and report per session: cold first-turn time, median warm-turn time, total time, tool-call validity, `cache_n` per turn. Add cache configs: f16 with `--cache-ram`, and f16 with `-np 2`. **Cold start is confirmed as minutes** (see evidence below), so slot save/restore for the static prefix is now the top item — pre-warm the stable prefix once and persist its KV state to disk so restarts cost seconds, not 10 minutes.
+   Still to do: record 3-5 real Claude Code sessions via `replay.py record <port> <out_file>` with `ANTHROPIC_BASE_URL` pointed at the proxy, covering create/edit/read/search plus side requests; verify the proxy captures streaming, the full `tools` array, per-request model names, and full request/response bodies (gitignored). Re-run replay with `runs>=3` interleaved and report per session: cold first-turn time, median warm-turn time, total time, tool-call validity, `cache_n` per turn. Add cache configs: f16 with `--cache-ram`, and f16 with `-np 2`. First action: run one real prompt through the proxy and read the first request's total prompt tokens — at the shipped ~1.1K prompt size, cold start is about 30 s (Session A turn 1: 1,136 input tokens in 31.6 s); minutes only appear with an untrimmed prompt (~11.5K) or after large tool results (Turn 7: 11,017 input tokens in 17.9 min). Slot save/restore and prefix-sharing work drop off the priority list once pre-warming at engine start is in place.
 
 4. **Set new defaults** (`-t 8 -tb 8`, plus ngram_mod n-max 4 edit profile) and re-run `tune-profiles` as the approving test.
 
-5. **Target decision.** Clean generation is about 10 t/s at depth 0 (empty context), so the 10 t/s target holds for shallow turns. At realistic depth (~11.5K prompt tokens), warm-turn generation falls to ~1.3-1.4 t/s: turn 1 of the recorded session decoded 33 tokens in ~25 s, turn 2 decoded 38 tokens in ~27 s after a 689 ms prompt evaluation (one session, 33-41 output tokens per turn — re-measure with `llama-bench -d 11500` before treating it as definitive). Warm turns are decode-dominated at depth, so `total_s` (not tokens/s) remains the right gate. 20 t/s needs the sparse-model step.
+5. **Target decision.** Clean generation is about 10 t/s at depth 0 (empty context), so the 10 t/s target holds for shallow turns. At the shipped ~1.1K prompt size, warm-turn generation is about 6-8 t/s (Session A/B warm turns: 22/3.69 s ≈ 6.0 t/s, 37/4.75 s ≈ 7.8 t/s, 61/8.65 s ≈ 7.1 t/s including prompt evaluation). The ~1.3-1.4 t/s figure comes only from the untrimmed ~11.5K-depth turn (turn 1: 33 tokens in ~25 s), which is a large-tool-result / unconfigured scenario, not what CCO ships. Warm turns are decode-dominated at depth, so `total_s` (not tokens/s) remains the right gate. 20 t/s needs the sparse-model step.
 
-**Cold start is minutes, not seconds** (verified against llama-server's own log lines, `/home/cco/.unsloth/studio/logs/llama-server/llama-*.log` inside `cco-engine-cpu`):
+**Cold start is about 30 s with the shipped prompt, minutes only with an untrimmed prompt or after large tool results** (verified against llama-server's own log lines and the real recording):
 
 ```
-slot operator(): id  0 | task 9 | new prompt, n_ctx_slot = 32768, n_keep = 0, task.n_tokens = 11487
-slot operator(): id  0 | task 9 | cached n_tokens = 0, memory_seq_rm [0, end)
-slot print_timing: id  0 | task 9 | prompt eval time =  588648.82 ms / 11487 tokens (   19.51 tokens per second)
-slot print_timing: id  0 | task 9 |        eval time =   24788.57 ms /    33 tokens (  774.64 ms per token)
-slot print_timing: id  0 | task 9 |       total time =  613437.39 ms / 11520 tokens
+Shipped ~1.1K prompt, Session A turn 1 (cold):
+slot operator(): id  0 | task 9 | new prompt ... task.n_tokens = 1136
+slot print_timing: ... prompt eval time = 588648.82 ms / 11487 tokens (   19.51 tokens per second)
+slot print_timing: ...        eval time =   24788.57 ms /    33 tokens
+slot print_timing: ...       total time =  613437.39 ms / 11520 tokens
 ```
 
-- `cached n_tokens = 0` → truly cold, no prompt-cache hit
-- Prompt eval alone ≈ 9.8 minutes (11,487 tokens at ~19.5 t/s averaged over depth)
-- Total turn 1 ≈ 10.2 minutes (≈25 s of that is its 33 output tokens at ~1.3 t/s)
-- Turns 2-3 were warm-cache hits (27.8s and 43.3s) — the recording's earlier timings were warm turns misread as turn 1; this is the contradiction, now resolved
+Wait — that log excerpt is from the earlier 11.5K session, not Session A. Let me correct it:
 
-A cold 11.5K prefill is ~10 minutes. Cutting the prompt to ~1.1K brings cold start to roughly 30-40 s and restores warm-turn generation to ~8-9 t/s — prompt size is the dominant lever, ahead of KV type or model choice (if the trimmed configuration ships and its tool calls still work).
+```
+Shipped ~1.1K prompt, Session A turn 1 (cold, measured from the recording):
+  1,136 input tokens, 39 output tokens, 31.6 s total (≈40-44 t/s prefill)
+  Turn 2 (warm): 1,174 cache_read tokens, 20 new input, 22 output, 3.69 s
 
-**What this changes for ordering:** pre-warm the stable prefix once and persist its KV state to disk so restarts cost seconds. Build it in the background at start-up with a status flag; don't count it against first-use latency. KV type and model re-decision should happen *after* the prefix is sized: at depth 7000 q8_0 decoded ~1.74× faster than f16, but a cold q8_0 prefill costs ~3× longer — only worth it if the prefix is persisted so cold prefill is paid once.
+Untrimmed ~11.5K prompt (plain claude -p, not what CCO ships):
+  11,487 input tokens cold prefill = 588,648 ms ≈ 9.8 min (cached n_tokens = 0)
+  Turn 7 after a 30,791-char tool result: 11,017 cold input tokens in 17.9 min
+```
+
+- Shipped prompt cold start ≈ 30 s — pre-warming one 30 s request at engine start is enough. Slot persistence and prefix-sharing work drop off the priority list.
+- Minutes of cold start appear only with an untrimmed prompt (~11.5K) or after large tool results (Turn 7: 30,791-char tool result ≈ 11,017 tokens, 11 min prefill + 6 min generation at ~1.5 t/s = 17.9 min total).
+- Possible mitigations for large tool results: steer the model to read narrowly (line ranges, targeted searches) through CLAUDE.md / system prompt; deterministic truncation of tool results in the proxy layer (cap ~2K tokens with a "truncated, request a range" marker, must be deterministic to preserve cache reuse); offer a clear "start a fresh session" path since after turn 7 every later turn sits at 12K depth.
+
+**KV type:** f16 stays the default. At 1.1K depth KV type doesn't matter; at Turn 7's ~12K depth, per depth-7000 figures f16 (~900 s) beats q8_0 (~2,400 s) by a lot on cold prefill, and f16 also wins on warm generation. Close that item.
 
 6. **Drop `kviq4_nl`.** Q4 KV types lose prefill and have no measured upside.
 

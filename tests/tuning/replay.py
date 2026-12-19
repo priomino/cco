@@ -188,7 +188,7 @@ class ProxyHandler(BaseHTTPRequestHandler):
             try:
                 # Build a JSON-ish response record from the captured usage + raw stream.
                 resp_body_text = resp_body.decode("utf-8", "replace")
-                resp_json = {"_stream": True, "usage": usage, "body": resp_body_text[:2000]}
+                resp_json = {"_stream": True, "usage": usage, "body": resp_body_text}
                 with ProxyHandler.lock:
                     ProxyHandler.turn_counter[0] += 1
                     turn = {

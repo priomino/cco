@@ -54,7 +54,7 @@ def read_key():
     sys.exit("no API key found")
 
 
-KEY = read_key()
+KEY = read_key() if any(glob.glob(KEY_GLOB)) else None
 
 
 def http_request(method, path, payload=None, timeout=900, raw=False):
@@ -288,34 +288,6 @@ def count_prompt_tokens(messages):
     return total
 
 
-def extract_tool_calls(text):
-    """Extract candidate tool-call JSON objects from generated text.
-
-    Looks for ```json ... ``` blocks and bare { ... } objects containing
-    'name' and 'arguments' keys. Returns list of parsed dicts (or None if
-    unparseable).
-    """
-    calls = []
-    if not isinstance(text, str):
-        return calls
-    # fenced json blocks
-    for m in re.finditer(r"```(?:json)?\s*\n(.*?)\n```", text, re.S | re.I):
-        block = m.group(1).strip()
-        try:
-            obj = json.loads(block)
-            calls.append(obj)
-        except Exception:
-            calls.append(None)
-    # bare objects with name/arguments
-    if not calls:
-        for m in re.finditer(r"\{[^{}]*(?:\"name\"[^{}]*arguments[^{}]*)\}", text, re.S):
-            try:
-                calls.append(json.loads(m.group(0)))
-            except Exception:
-                calls.append(None)
-    return calls
-
-
 def tool_call_valid(call):
     """A tool call is valid if it's a dict with 'name' (str) and 'arguments' (dict/str)."""
     if not isinstance(call, dict):
@@ -325,6 +297,46 @@ def tool_call_valid(call):
     if "arguments" not in call:
         return False
     return True
+
+
+def extract_tool_calls_from_events(events):
+    """Reconstruct tool calls from structured SSE events.
+
+    llama-server emits content_block_start (type tool_use, name, id, input={})
+    followed by content_block_delta events carrying input_json_delta partial_json
+    pieces. Reassemble each block's input and return list of call dicts.
+    """
+    calls = []
+    blocks = {}
+    for kind, obj in events:
+        if kind != "message" or not isinstance(obj, dict):
+            continue
+        if obj.get("type") == "content_block_start":
+            cb = obj.get("content_block") or {}
+            if cb.get("type") == "tool_use":
+                blocks[obj.get("index")] = {
+                    "id": cb.get("id"),
+                    "name": cb.get("name"),
+                    "_raw_accum": "",
+                }
+        elif obj.get("type") == "content_block_delta":
+            delta = obj.get("delta") or {}
+            if not isinstance(delta, dict):
+                continue
+            if delta.get("type") == "input_json_delta":
+                idx = obj.get("index")
+                if idx in blocks:
+                    blocks[idx]["_raw_accum"] = (blocks[idx].get("_raw_accum") or "") + delta.get("partial_json", "")
+    for block in blocks.values():
+        args = {}
+        raw = block.get("_raw_accum") or ""
+        if raw.strip():
+            try:
+                args = json.loads(raw)
+            except Exception:
+                args = {"_raw": raw}
+        calls.append({"id": block.get("id"), "name": block.get("name"), "arguments": args})
+    return calls
 
 
 def http_stream(path, payload, timeout=900):
@@ -365,7 +377,7 @@ def http_stream(path, payload, timeout=900):
     return events
 
 
-def replay_turn(mid, messages, max_tokens, seed, temperature, cfg):
+def replay_turn(mid, messages, tools, max_tokens, seed, temperature, cfg):
     """Send one turn to the engine and return metrics dict.
 
     `messages` is the full recorded message list for this turn (the recorded
@@ -379,6 +391,7 @@ def replay_turn(mid, messages, max_tokens, seed, temperature, cfg):
     payload = {
         "model": mid,
         "messages": messages,
+        "tools": tools,
         "max_tokens": max_tokens,
         "temperature": temperature,
         "seed": seed,
@@ -428,7 +441,7 @@ def replay_turn(mid, messages, max_tokens, seed, temperature, cfg):
     gen_tps = (predicted_n / decode_s) if (predicted_n and decode_s) else None
     prompt_tps = (prompt_n / ttft) if (prompt_n and ttft) else None
 
-    calls = extract_tool_calls(content)
+    calls = extract_tool_calls_from_events(events)
     valid = sum(1 for c in calls if tool_call_valid(c))
 
     return {
@@ -448,7 +461,9 @@ def replay_turn(mid, messages, max_tokens, seed, temperature, cfg):
 def apply_config(cfg):
     """Apply an engine profile (cache_type_kv, n_batch, n_ubatch, extra_args)
     through Unsloth's load API. Returns load time in seconds or None on failure."""
-    payload = {"model_path": os.environ.get("CCO_MODEL_PATH", "/models/Qwen3-4B-Instruct-2507-IQ4_XS.gguf"),
+    model_file = (cfg.get("model") or {}).get("file")
+    model_path = "/models/" + model_file if model_file else os.environ.get("CCO_MODEL_PATH", "/models/Qwen3-4B-Instruct-2507-IQ4_XS.gguf")
+    payload = {"model_path": model_path,
                "max_seq_length": CTX, "n_parallel": 1, "force_reload": True,
                "cache_type_kv": "f16", "n_batch": 2048, "n_ubatch": 512,
                "speculative_type": "off", "load_mode": "auto"}
@@ -488,6 +503,10 @@ def run_replay(session_file, config_path, runs=1, seed=0, temperature=0):
         print("ABORT: could not apply engine config.", flush=True)
         return 1
     print("  config applied in %.0f s" % load_s, flush=True)
+    try:
+        print("  model after load: %s" % model_id(), flush=True)
+    except Exception:
+        pass
 
     # Log first-request total prompt tokens (cold-start signal).
     fp = first_prompt_tokens(sessions, order)
@@ -506,7 +525,7 @@ def run_replay(session_file, config_path, runs=1, seed=0, temperature=0):
                 max_tokens = req.get("max_tokens", 256)
                 req_temp = req.get("temperature", temperature)
 
-                m = replay_turn(mid, messages, max_tokens, seed, req_temp, cfg)
+                m = replay_turn(mid, messages, req.get("tools"), max_tokens, seed, req_temp, cfg)
                 m["session"] = sid
                 m["turn"] = turn.get("turn")
                 m["run"] = run_idx
@@ -579,4 +598,5 @@ def main():
         sys.exit(2)
 
 
-main()
+if __name__ == "__main__":
+    main()

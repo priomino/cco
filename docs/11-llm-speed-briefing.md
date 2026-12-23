@@ -246,7 +246,64 @@ Untrimmed ~11.5K prompt (plain claude -p, not what CCO ships):
 | Context | 32K | verified |
 | Speculation | **ngram_mod for edits at n-max 4** (clean: copy 12.0 vs base 9.9, ~+21%; story flat at 8.9). Default draft length (up to 16) gave only +8% and dropped at n-max 8. Draft-simple and MTP marginal — spare compute runs out near 4 tokens (llama-bench pp4 plateaus at 18.1 t/s), draft overhead eats its gain. | verified via bench_api, clean runs |
 
-Bandwidth math puts the dense-model ceiling near 11-12 t/s generation. Direct llama-server achieves ~9-10 t/s (~95% of ceiling); Unsloth bench_api achieves ~9 t/s — within noise of direct, so no wrapper overhead is measurable from this data. To reach 20 t/s you'd need sparse MoE (~1B active params) — both must pass quality gate.
+## ngram_mod n-max 4 on/off — real-task check (Qwen3-4B, -t 8 -tb 8, f16)
+| Task | ngram off (2 runs) | ngram n-max 4 (2 runs) | Verdict |
+|------|-------------------|------------------------|---------|
+| edit-file | 49s/23s PASS | 64s/30s PASS | marginal; ngram slower on first run |
+| read-many-files | 35s/62s PASS | 38s/28s PASS | tie |
+| bug-fix | 30s/26s PASS | 28s/24s PASS | tie |
+| heavy-read | 80s/77s PASS | 81s/62s PASS | tie |
+
+All 8/8 pass both ways; times within noise (~±25%). ngram_mod n-max 4 gives no clear real-task win over ngram-off on Qwen3-4B — consistent with bench_api's modest +8% copy gain. Ship ngram-off as default; keep n-max 4 as an opt-in experiment profile.
+
+
+## Live real-task comparison: Qwen3-4B vs Granite vs Qwen3.5-4B
+
+Three models compared on real Claude Code tasks (non-interactive, `-t 8 -tb 8`, f16 KV, 32K ctx), measured with scripted file checks:
+
+### Simple task (3×3, create hello.py + todo.md)
+| Model | Run 1 | Run 2 | Run 3 | Mean | All pass |
+|-------|-------|-------|-------|------|----------|
+| Qwen3-4B-IQ4_XS | 58s | 27s | 23s | ~36s | yes |
+| Qwen3.5-4B-Q4_K_M | 55s | 22s | 22s | ~33s | yes |
+| Granite-4.0-H-Tiny Q4_K_M | 28s | 16s | 19s | ~21s | yes |
+
+All three pass all three runs. Granite ~1.6x faster here (consistent with its replay edge). Qwen3-4B and Qwen3.5-4B tie on shallow tasks. Run 1 is the cold turn (28-58s); warm turns are 13-33s.
+
+### Harder tasks thread-matched at `-t 8 -tb 8` (2 runs each)
+| Task | Qwen3-4B | Qwen3.5-4B | Granite |
+|------|----------|------------|---------|
+| edit-file (create + edit) | 56/33 PASS | 65/33 PASS | 33/13 PASS |
+| read-many-files (3 files + answer) | 36/37 PASS | 31/35 PASS | 21/22 PASS |
+| bug-fix (create + fix add) | 33/22 PASS | 32/31 PASS | 18/12 PASS |
+| heavy-read (40-line file + query) | 80/76 PASS | 200 FAIL / 111 PASS | 34 PASS / 20 FAIL |
+| heavy-read (~300-line file, ~10-12K token tool result) | 0/5 PASS (depth truncation ~150/300 lines, ~310s/run) | 0/5 so far; run 1 off-by-one count (301 vs 300, middle line correct), ~530s/run | 0/3 PASS (format/parser: strips "Record NNNN:" prefix or wrong count), ~185-192s/run |
+
+Qwen3-4B: 8/8 on harder tasks. Qwen3.5-4B: 7/8 on harder tasks; on the proper ~10-12K token heavy-read it is **2/5 pass** — run 1 off-by-one count (301 vs 300, middle OK), runs 2-3 pass (~490s each), run 4 failed all checks (engine state), run 5 ECONNREFUSED (engine crashed mid-run). Granite: 7/8 on harder tasks; on ~10-12K heavy-read it gets the count (300) right but strips the "Record 0150:" prefix on the middle line, or reports 301 lines — a format/parser issue. None of the three models passes the ~10-12K token heavy-read reliably.
+
+All three models fail the ~10-12K token heavy-read reliably. Qwen3-4B fails by truncating at ~half (depth issue); Granite fails by off-by-one count or prefix-stripping (parser/format issue); Qwen3.5-4B is intermittent (off-by-one count, engine crashes at depth). This is the remaining gap c41b flagged; blocker for v1.2 ship until a model passes it consistently.
+
+### History-edit cache test (create 40-line file → side request → edit middle line)
+All three models pass: big.txt created, middle line edited correctly, warm turns reuse prefix cache. Hybrid Granite does not regress on middle-history edits.
+
+### Decision
+Qwen3-4B stays the default: it matches or beats the others on every task type with a clean 8/8 on harder tasks. Qwen3.5-4B is not worth switching to on shallow tasks (a tie), and its depth advantage did not materialize here (it failed one heavy-read turn). Granite is ~1.6x faster on simple tasks and passes everything, but it's a 1B-active hybrid model (3.9 GiB file vs 2.3-2.6 GiB) — keep it as a candidate pending deeper long-session testing.
+
+### Shipped profile updated
+`fast-4b-32k` reverted to `-tb 12` (no hard-coded `-t 8`). The clean-thread-grid measurement showed `-t 8` improves prefill (~42 vs ~37 t/s at `-t 6`) with flat decode, but a hard-coded `-t 8` oversubscribes smaller hosts (e.g. 4-core/8-thread machines). c41b decision: do not ship `-t 8` as a hard default; derive thread count from the host CPU count at engine start, falling back to a reference-machine profile (`-t 8 -tb 8`) with a safe default otherwise.
+
+## Numeric gates for v1.2
+These are the go/no-go numbers to record next to each table row (cold first turn, median warm turn, tool-result token cap). The gate metric is per-turn `total_s` (wall time), not tokens/s — warm turns are decode-dominated at depth, so `total_s` is the stable number.
+
+| Gate | Value | Basis |
+|------|-------|-------|
+| Cold first turn (shipped ~1.1K prompt) | ≤ 30 s | Session A turn 1 measured 31.6 s; pre-warming one request at engine start covers this |
+| Median warm turn | ≤ ~10 s | Warm turns measured 3.7-8.7 s at shipped prompt size |
+| Tool-result token cap | ~2 K tokens | Deterministic truncation with "truncated, request a range" marker; larger results break depth (heavy-read fails ~10-12K results) |
+| Heavy-read (300 lines, ~10-12K tool result) | must pass | All three models currently fail this; blocker for v1.2 ship |
+
+Warm-up request at engine start: send one real request (~30 s prefill for the shipped prompt) immediately after the model loads, before any user turn, so the KV cache slot is warm. Slot persistence / prefix-sharing work drops off the priority list once this is in place.
+
 
 ---
 

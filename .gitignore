@@ -24,6 +24,8 @@ build/
 # per-machine engine profiles (each PC generates its own)
 config/profiles/
 config/profile.json
+# one-time warm-up calibration body (captured from the user's own Claude Code)
+config/warmup-body.json
 
 # approvals of per-project settings files (.cco.json) are per machine
 config/approved-projects.json
@@ -31,6 +33,7 @@ config/approved-projects.json
 # transient session logs (not part of the repo)
 session_*.txt
 tests/tuning/recordings/
+recordings/
 
 # Python bytecode caches
 __pycache__/

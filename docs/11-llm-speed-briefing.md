@@ -294,6 +294,16 @@ Qwen3-4B stays the default: it matches or beats the others on every task type wi
 ### Shipped profile updated
 `fast-4b-32k` reverted to `-tb 12` (no hard-coded `-t 8`). The clean-thread-grid measurement showed `-t 8` improves prefill (~42 vs ~37 t/s at `-t 6`) with flat decode, but a hard-coded `-t 8` oversubscribes smaller hosts (e.g. 4-core/8-thread machines). c41b decision: do not ship `-t 8` as a hard default; derive thread count from the host CPU count at engine start, falling back to a reference-machine profile (`-t 8 -tb 8`) with a safe default otherwise.
 
+### MoE / MTP track — parked for v1.2
+MTP is CLOSED: Qwen3.5-4B failed on **both** prefill (33.3 t/s @ 2K, gate ~42) and decode (8.6 t/s @ 2K, gate 12). MTP does nothing for prefill and costs 10-50% of it; even at the 1.3-1.4× decode ceiling estimate its decode reaches only ~11-12 t/s, below Granite's ~18. Pairing speculation with MoE models adds weight traffic for verified-token checking (Liquid's note). MTP is not recommended and will not be shipped.
+
+MoE candidates are relabeled **"not tested"** (not failed): the offline-only gate was self-imposed. None of SmallThinker-4B-A0.6B, OLMoE-1B-7B, gpt-oss-20b, Qwen3-30B-A3B, Qwen4-35B-A3B exist as GGUF inside the engine container. Download on the host into the `cco_models` volume (download-model.ps1 pattern, SHA-256 verified) and re-screen at `-d 0,2000,12000` with decode ≥12 t/s @ 2K AND prefill ≥45 t/s @ 2K. New candidates from c41b:
+- LFM2.5-8B-A1B (Liquid AI): 8.3B total / 1.5B active, 24 layers (18 conv + 6 GQA attention), small KV cache + flat depth curve, built for tool calling on consumer hardware, 128K context, day-one llama.cpp support. Cautions: reasoning model (explicit CoT, find the switch to disable it and measure output tokens/turn); Pythonic tool calls between special tokens (check llama-server Anthropic-format conversion); license to verify (Liquid has used custom terms).
+- Granite-4.0-H-Micro: 3B dense hybrid, Apache-2.0, all params active → reliability closer to a dense 4B than the 1B-active Tiny. IBM's BFCL v3: Tiny 57.65 vs H-Small 64.69, so Tiny is the weak point.
+- Gemma 4 E4B (general instruct): third-party report ~10.7 t/s gen on a faster Xeon (don't treat its prefill as a prediction); use the general model, not the medical one.
+
+model_traits GGUF header detector (tests/tuning/model_traits.py) reads a GGUF's header without loading weights and emits arch, MoE/MTP/hybrid/thinking/tool-call traits; wired into Apply-CcoProfile to refuse unsafe flag combinations (draft-mtp on a non-MTP model, -np > 1, --mmproj, MoE+speculation without allow_spec_on_moe, hybrid with speculation on) before any load. Verified on Qwen3-4B, Qwen3.5-4B, Granite-Tiny, Qwen2.5-7B, Qwen2.5-0.5B.
+
 ## Numeric gates for v1.2
 These are the go/no-go numbers to record next to each table row (cold first turn, median warm turn, tool-result token cap). The gate metric is per-turn `total_s` (wall time), not tokens/s — warm turns are decode-dominated at depth, so `total_s` is the stable number.
 

@@ -333,6 +333,31 @@ function Get-CcoThreadPair {
   @{ threads = $t; threads_batch = $t }
 }
 
+# Reads a GGUF header (no weights loaded) through the model_traits detector and
+# returns an object with .traits, .errors, .warnings plus a one-line summary.
+# Refuses unsafe flag combinations before any model is loaded.
+function Get-CcoModelTraits([string]$ModelFile) {
+  $traitsPy = Join-Path $CcoRoot 'tests\tuning\model_traits.py'
+  $tmpPy = Join-Path $env:TEMP ('cco-model-traits-' + [guid]::NewGuid().ToString('N') + '.py')
+  $tmpOut = Join-Path $env:TEMP ('cco-model-traits-' + [guid]::NewGuid().ToString('N') + '.json')
+  try {
+    [System.IO.File]::Copy($traitsPy, $tmpPy, $true)
+    $r = Run-Docker ("cp `"$tmpPy`" ${CcoContainer}:/tmp/cco-model-traits.py") 30 $null 2
+    if ($r.Exit -ne 0) { Write-Host "model_traits: could not copy detector: $($r.Text)"; return $null }
+    $modelPath = "/models/" + $ModelFile
+    $r = Run-Docker ("exec $CcoContainer /home/cco/.unsloth/studio/unsloth_studio/bin/python /tmp/cco-model-traits.py `"$modelPath`" > `"$tmpOut`"") 60 $null 2
+    if ($r.Exit -ne 0) { Write-Host "model_traits: detector failed: $($r.Text)"; return $null }
+    $c = Run-Docker ("cp `"${CcoContainer}:$tmpOut`" `"$tmpOut`"") 30 $null 2
+    if ($c.Exit -ne 0) { Write-Host "model_traits: could not read detector output: $($c.Text)"; return $null }
+    $raw = Get-Content -LiteralPath $tmpOut -Raw
+    $out = $raw | ConvertFrom-Json
+    if ($out.warnings) { $out.warnings | ForEach-Object { Write-Host "model_traits: $_" } }
+    if ($out.errors) { $out.errors | ForEach-Object { Write-Host "model_traits ERROR: $_" } }
+    Write-Host ("model_traits: " + $out.summary_line)
+    $out
+  } finally { Remove-Item -LiteralPath $tmpPy, $tmpOut -Force -ErrorAction SilentlyContinue }
+}
+
 # The active engine profile (config\profile.json) or $null.
 function Get-CcoProfile {
   $f = Join-Path $CcoRoot 'config\profile.json'
@@ -354,6 +379,15 @@ function Apply-CcoProfile {
   $p = Get-CcoProfile
   if (-not $p) { return $false }
   Write-Host "Applying engine profile '$($p.name)' ..."
+  $modelFile = $p.model.file
+  # Read the GGUF header (no weights loaded) and refuse unsafe flag combinations
+  # before anything is loaded.
+  $traits = Get-CcoModelTraits $modelFile
+  if (-not $traits) { Write-Host 'model_traits detector unavailable; profile apply proceeds without trait checks.' }
+  elseif ($traits.errors) {
+    Write-Host 'Profile apply aborted: model_traits reported errors above.'
+    return $false
+  }
   $py = (Get-Content (Join-Path $CcoRoot 'tests\tuning\apply_profile.py') -Raw) -replace "`r`n", "`n"
   $tmp = Join-Path $env:TEMP ('cco-profile-' + [guid]::NewGuid().ToString('N') + '.json')
   try {

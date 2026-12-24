@@ -156,17 +156,24 @@ function Assert-CcoSingleServer([string]$where = "") {
   return $false
 }
 
-# Sends one small warm-up request to the engine right after the model loads, so
-# the KV cache slot is warm before any user turn. Cold first turn is ~30 s for
-# the shipped ~1.1K prompt; pre-warming one request covers it. Slots that persist
-# / prefix-sharing drop off the priority list once this is in place.
-# Returns $true or $false. CCO_SKIP_WARMUP=1 disables it.
+# Sends one warm-up request to the engine right after the model loads so the KV
+# cache slot is primed with the real system prompt + tools before the first user
+# turn. A "pong" request only caches a few tokens, so this reads a calibration
+# body captured once from the user's own Claude Code
+# (scripts/windows/capture-warmup-body.ps1 -> config/warmup-body.json, gitignored)
+# and replays it with a trivial user message.
+# Returns $true or $false. CCO_SKIP_WARMUP=1 disables it; a missing body file
+# is not fatal (prints a calibration hint and skips).
 function Send-CcoWarmup {
   if ($env:CCO_SKIP_WARMUP -eq '1') { return $true }
   $key = Get-CcoKey
   if (-not $key) { Write-Host 'Warm-up: no engine API key; skipping.'; return $false }
-  $payload = @{ model = 'default'; messages = @(@{ role = 'user'; content = 'Say exactly: pong' }); max_tokens = 8; temperature = 0; stream = $false }
-  $json = $payload | ConvertTo-Json -Depth 3 -Compress
+  $bodyFile = Join-Path $CcoRoot 'config\warmup-body.json'
+  if (-not (Test-Path -LiteralPath $bodyFile)) {
+    Write-Host 'Warm-up: config\warmup-body.json not found; run scripts\windows\capture-warmup-body.ps1 once to calibrate, then the first real turn will reuse the primed prefix.'
+    return $true
+  }
+  $json = Get-Content -LiteralPath $bodyFile -Raw
   $tmpReq = Join-Path $env:TEMP ('cco-warmup-' + [guid]::NewGuid().ToString('N') + '.json')
   $tmpKey = Join-Path $env:TEMP ('cco-warmup-key-' + [guid]::NewGuid().ToString('N') + '.txt')
   $tmpSh  = Join-Path $env:TEMP ('cco-warmup-' + [guid]::NewGuid().ToString('N') + '.sh')
@@ -186,7 +193,7 @@ function Send-CcoWarmup {
     $r = Run-Docker ("cp `"$tmpSh`" ${CcoContainer}:/tmp/cco-warmup.sh") 30 $null 2
     if ($r.Exit -ne 0) { Write-Host "Warm-up: could not copy script: $($r.Text)"; return $false }
     $r = Run-Docker ("exec $CcoContainer sh /tmp/cco-warmup.sh") 120 $null 2
-    if ($r.Exit -eq 0) { Write-Host 'Warm-up request sent (KV slot primed).' } else { Write-Host "Warm-up request failed: $($r.Text)"; return $false }
+    if ($r.Exit -eq 0) { Write-Host 'Warm-up request sent with real system prompt + tools (KV slot primed).' } else { Write-Host "Warm-up request failed: $($r.Text)"; return $false }
   } finally { Remove-Item -LiteralPath $tmpReq, $tmpKey, $tmpSh -Force -ErrorAction SilentlyContinue }
   return $true
 }
@@ -296,10 +303,17 @@ function Wait-CcoQuietHost([double]$MaxLoadPct = 35, [int]$WaitSec = 300) {
   }
 }
 
-# Logical processor count on the host, used to derive engine thread counts so a
-# hard-coded -t 8 does not oversubscribe smaller machines (e.g. 4-core/8-thread).
-# Returns 1 when it cannot be determined (safe single-thread fallback).
-function Get-CcoCpuThreadCount {
+# CPUs the engine container actually sees (Rancher VM config, not the host's
+# logical count). Reads nproc inside cco-engine-cpu; falls back to host logical
+# CPUs when the container is not reachable, then to 1 (safe single-thread).
+function Get-CcoContainerCpuCount {
+  try {
+    $r = Run-Docker "exec $CcoContainer nproc" 20 $null 2
+    if ($r.Exit -eq 0 -and $r.Text -match '^\s*(\d+)\s*$') {
+      $n = [int]$Matches[1]
+      if ($n -gt 0) { return $n }
+    }
+  } catch {}
   try {
     $n = (Get-CimInstance Win32_Processor | Select-Object -First 1).NumberOfLogicalProcessors
     if ($n -and $n -gt 0) { return [int]$n }
@@ -307,11 +321,15 @@ function Get-CcoCpuThreadCount {
   return 1
 }
 
-# Engine thread pair derived from host CPU count. Caps at the reference-machine
-# setting (-t 8 -tb 8); on smaller hosts it scales down so we never oversubscribe.
+# Engine thread pair derived from container CPU count. Prefers physical cores
+# (halves an even count, a hyperthreading heuristic) and caps at the tested
+# maximum (-t 8 -tb 8). A hard-coded -t 8 oversubscribes smaller hosts; this
+# derives it per machine instead.
 function Get-CcoThreadPair {
-  $n = Get-CcoCpuThreadCount
-  $t = if ($n -ge 8) { 8 } elseif ($n -ge 4) { 4 } else { 2 }
+  $n = Get-CcoContainerCpuCount
+  # Cap at the tested maximum (-t 8 -tb 8, from the clean thread grid); below
+  # that we match the container CPU count so a small host is never oversubscribed.
+  $t = if ($n -ge 8) { 8 } elseif ($n -ge 1) { $n } else { 1 }
   @{ threads = $t; threads_batch = $t }
 }
 
@@ -349,7 +367,7 @@ function Apply-CcoProfile {
       $tp = Get-CcoThreadPair
       if (-not $hasThreads) { $p.extra_args += @('-t', [string]$tp.threads) }
       if (-not $hasTb) { $p.extra_args += @('-tb', [string]$tp.threads_batch) }
-      Write-Host "Host-derived threads: -t $($tp.threads) -tb $($tp.threads_batch) (host has $(Get-CcoCpuThreadCount) logical CPUs)"
+      Write-Host "Container-derived threads: -t $($tp.threads) -tb $($tp.threads_batch) (container sees $(Get-CcoContainerCpuCount) CPUs)"
     }
     [System.IO.File]::WriteAllText($tmp, ($p | ConvertTo-Json -Depth 6), (New-Object System.Text.UTF8Encoding($false)))
     $c = Run-Docker "cp `"$tmp`" ${CcoContainer}:/tmp/cco-profile.json" 30 $null 2

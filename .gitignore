@@ -19,6 +19,7 @@ Thumbs.db
 
 # --- v1.1 build output
 build/
+results/
 *.orig
 
 # per-machine engine profiles (each PC generates its own)

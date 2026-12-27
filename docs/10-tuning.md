@@ -124,7 +124,7 @@ shipped; do not compare those two numbers.
 |------|--------|--------|
 | check_thinking.py (no thinking tags) | PASS | Qwen3-4B says "Four", no thinking/reasoning tags |
 | cache_reuse.py (prefix reuse) | PASS | warm prompt 5.7% of cold; 5.6x wall speedup |
-| depth_test.py | PASS | d0 pp~26.7/gen~18.4; d2000 pp~38.6/gen~9.4; d12000 pp~14.3/gen~1.5; cache 11K warm 0.3% of cold, 22.5x speedup |
+| depth_test.py | PARTIAL | d0 and d2000 complete; d12000 timed out (>30 min) without ngram speculation — generation at depth is slow on CPU without speculation |
 | test-heavy-read.ps1 (10K-token read) | FAIL | 5/5 runs under-counted lines (saw ~half the file) |
 | test-history-edit-cache.ps1 | PENDING | script rewritten; no result reported yet |
 | Granite vs Qwen3.5-4B 10K comparison | PENDING | not done |

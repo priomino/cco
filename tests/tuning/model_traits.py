@@ -10,12 +10,18 @@ Runs inside the engine container:
 Prints one JSON object on stdout and a one-line summary to stderr.
 """
 import json
+import re
 import sys
 
 try:
-    from gguf import GGUFReader
-except Exception as e:
-    sys.exit("model_traits: gguf package unavailable: %s" % e)
+    from gguf import GGUFReader  # only needed when reading real GGUF files
+except Exception:
+    GGUFReader = None  # tests patch this with a mock
+
+if GGUFReader is None:
+    def _missing_gguf(*a, **k):
+        sys.exit("model_traits: gguf package unavailable")
+    GGUFReader = _missing_gguf
 
 
 def kv(r, key, default=None):
@@ -71,6 +77,7 @@ def detect(path):
     chat_template = kv(r, "tokenizer.chat_template") or ""
     thinking = any(m in chat_template for m in ("enable_thinking", "<think>", "<|think|>"))
     tool_markers = [m for m in ("<tool_call>", "<|tool_call_start|>") if m in chat_template]
+    needs_reasoning_replay = bool(re.search(r"<\|channel\|>", chat_template) or "reasoning_replay" in chat_template.lower())
 
     return {
         "path": path,
@@ -97,14 +104,15 @@ def detect(path):
         "embedding_length": int(emb) if emb else None,
         "thinking": bool(thinking),
         "tool_markers": tool_markers,
+        "needs_reasoning_replay": bool(needs_reasoning_replay),
     }
 
 
 def summary_line(t):
-    return ("arch=%s moe=%s/%s active=%.2fGiB mtp=%d hybrid=%s/%d sliding=%s thinking=%s"
+    return ("arch=%s moe=%s/%s active=%.2fGiB mtp=%d hybrid=%s/%d sliding=%s thinking=%s reasoning_replay=%s"
             % (t["arch"], t["expert_used"], t["expert_count"],
                t["active_bytes"] / (1024 ** 3), t["mtp_layers"],
-               t["attn_layers"], t["main_layers"], t["sliding_window"], t["thinking"]))
+               t["attn_layers"], t["main_layers"], t["sliding_window"], t["thinking"], t["needs_reasoning_replay"]))
 
 
 def _spec_type(extra_args, load):
@@ -177,22 +185,40 @@ def policy(t, profile):
     if t["thinking"]:
         warnings.append("thinking-capable model %s: disable thinking at load and log output tokens per turn" % t["path"])
 
+    # Interleaved-reasoning models (e.g. gpt-oss Harmony) must round-trip
+    # reasoning through tool-turns or llama.cpp rejects the call with a
+    # "does not match the expected peg-native format" error. Refuse to mark
+    # the profile shippable until a multi-turn tool loop passes cleanly.
+    if t["needs_reasoning_replay"]:
+        errors.append("interleaved-reasoning model %s: needs_reasoning_replay; refuse to mark shippable until a multi-turn tool loop passes with no parse errors" % t["path"])
+
     return errors, warnings
 
 
 def main():
     if len(sys.argv) < 2:
-        sys.exit("usage: model_traits.py <gguf-path> [profile-json]")
+        sys.exit("usage: model_traits.py <gguf-path> [out-json] [profile-json]")
     path = sys.argv[1]
     t = detect(path)
+    # arg2 (if present) is the output path where the caller wants the JSON record;
+    # arg3 (if present) is an optional profile to evaluate against.
+    out_path = sys.argv[2] if len(sys.argv) >= 3 else None
     profile = {}
-    if len(sys.argv) >= 3:
-        with open(sys.argv[2], encoding="utf-8") as f:
-            profile = json.load(f)
+    if len(sys.argv) >= 4:
+        try:
+            with open(sys.argv[3], encoding="utf-8") as f:
+                profile = json.load(f)
+        except Exception:
+            profile = {}
     errors, warnings = policy(t, profile)
     out = {"traits": t, "errors": errors, "warnings": warnings,
            "summary_line": summary_line(t)}
-    print(json.dumps(out, ensure_ascii=False, indent=2))
+    text = json.dumps(out, ensure_ascii=False, indent=2)
+    if out_path:
+        with open(out_path, "w", encoding="utf-8") as f:
+            f.write(text)
+    else:
+        print(text)
     print(summary_line(t), file=sys.stderr)
     return 1 if errors else 0
 

@@ -47,10 +47,11 @@ $r = Run-Quick 'docker.exe' "image inspect --format `"{{.Id}}`" $image" 20
 if ($r.Exit -ne 0) { Fail "image $image not found; run build-engine.ps1 first" 3 }
 
 # ---- expected size and checksum from Hugging Face ----
-try { $tree = Invoke-RestMethod -Uri "https://huggingface.co/api/models/$repo/tree/main" -TimeoutSec 30 }
+try { $tree = Invoke-RestMethod -Uri "https://huggingface.co/api/models/$repo/tree/main?recursive=true" -TimeoutSec 30 }
 catch { Fail "Hugging Face API query failed for ${repo}: $_" 5 }
-$entry = @($tree | Where-Object { $_.path -eq $file }) | Select-Object -First 1
+$entry = @($tree | Where-Object { (Split-Path $_.path -Leaf) -eq $file }) | Select-Object -First 1
 if (-not $entry) { Fail "file $file not found in $repo" 5 }
+$remotePath = $entry.path
 $expSize = if ($entry.lfs -and $entry.lfs.size) { [double]$entry.lfs.size } else { [double]$entry.size }
 $hfSha = if ($entry.lfs -and $entry.lfs.oid) { $entry.lfs.oid.ToLower() } else { '' }
 if ($cfgSha -and $hfSha -and ($cfgSha.ToLower() -ne $hfSha)) { Fail "CCO_MODEL_SHA256 does not match the checksum published by Hugging Face ($hfSha)" 5 }
@@ -74,7 +75,7 @@ else {
   if ($freeGb -lt $needGb) { Fail ("not enough free disk space on C: ({0:N1} GiB free, {1:N1} GiB needed)" -f $freeGb, $needGb) 4 }
 
   Run-Quick 'docker.exe' "rm -f $cn" 30 | Out-Null
-  $payload = "set -e; curl -fL --retry 5 --retry-delay 5 -C - -sS -o /models/$file.part https://huggingface.co/$repo/resolve/main/${file}?download=true; mv /models/$file.part /models/$file; chown 1000:1000 /models /models/$file; echo DL_DONE"
+  $payload = "set -e; curl -fL --retry 5 --retry-delay 5 -C - -sS -o /models/$file.part https://huggingface.co/$repo/resolve/main/${remotePath}?download=true; mv /models/$file.part /models/$file; chown 1000:1000 /models /models/$file; echo DL_DONE"
   $r = Run-Quick 'docker.exe' "run -d --name $cn --user 0:0 --label com.claude-code-offline.project=cco -v ${vol}:/models $image bash -c `"$payload`"" 60
   if ($r.Exit -ne 0) { Fail "could not start the download container: $($r.Text)" 1 }
   "Download started (container $cn). Progress every 20 s; re-running this script resumes a partial download."

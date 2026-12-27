@@ -336,7 +336,7 @@ function Get-CcoThreadPair {
 # Reads a GGUF header (no weights loaded) through the model_traits detector and
 # returns an object with .traits, .errors, .warnings plus a one-line summary.
 # Refuses unsafe flag combinations before any model is loaded.
-function Get-CcoModelTraits([string]$ModelFile) {
+function Get-CcoModelTraits([string]$ModelFile, [string]$ProfilePath = $null) {
   $traitsPy = Join-Path $CcoRoot 'tests\tuning\model_traits.py'
   $tmpPy = Join-Path $env:TEMP ('cco-model-traits-' + [guid]::NewGuid().ToString('N') + '.py')
   $tmpOut = Join-Path $env:TEMP ('cco-model-traits-' + [guid]::NewGuid().ToString('N') + '.json')
@@ -345,9 +345,17 @@ function Get-CcoModelTraits([string]$ModelFile) {
     $r = Run-Docker ("cp `"$tmpPy`" ${CcoContainer}:/tmp/cco-model-traits.py") 30 $null 2
     if ($r.Exit -ne 0) { Write-Host "model_traits: could not copy detector: $($r.Text)"; return $null }
     $modelPath = "/models/" + $ModelFile
-    $r = Run-Docker ("exec $CcoContainer /home/cco/.unsloth/studio/unsloth_studio/bin/python /tmp/cco-model-traits.py `"$modelPath`" > `"$tmpOut`"") 60 $null 2
+    $ctrOut = "/tmp/cco-model-traits-out.json"
+    $args = "`"$modelPath`" `"$ctrOut`""
+    if ($ProfilePath) {
+      $ctrProfile = "/tmp/cco-profile-traits.json"
+      $rc = Run-Docker ("cp `"$ProfilePath`" ${CcoContainer}:$ctrProfile") 30 $null 2
+      if ($rc.Exit -ne 0) { Write-Host "model_traits: could not copy profile: $($rc.Text)"; return $null }
+      $args += " `"$ctrProfile`""
+    }
+    $r = Run-Docker ("exec $CcoContainer /home/cco/.unsloth/studio/unsloth_studio/bin/python /tmp/cco-model-traits.py " + $args) 60 $null 2
     if ($r.Exit -ne 0) { Write-Host "model_traits: detector failed: $($r.Text)"; return $null }
-    $c = Run-Docker ("cp `"${CcoContainer}:$tmpOut`" `"$tmpOut`"") 30 $null 2
+    $c = Run-Docker ("cp `"${CcoContainer}:$ctrOut`" `"$tmpOut`"") 30 $null 2
     if ($c.Exit -ne 0) { Write-Host "model_traits: could not read detector output: $($c.Text)"; return $null }
     $raw = Get-Content -LiteralPath $tmpOut -Raw
     $out = $raw | ConvertFrom-Json
@@ -380,14 +388,8 @@ function Apply-CcoProfile {
   if (-not $p) { return $false }
   Write-Host "Applying engine profile '$($p.name)' ..."
   $modelFile = $p.model.file
-  # Read the GGUF header (no weights loaded) and refuse unsafe flag combinations
-  # before anything is loaded.
-  $traits = Get-CcoModelTraits $modelFile
-  if (-not $traits) { Write-Host 'model_traits detector unavailable; profile apply proceeds without trait checks.' }
-  elseif ($traits.errors) {
-    Write-Host 'Profile apply aborted: model_traits reported errors above.'
-    return $false
-  }
+  # Build the profile file first so model_traits can evaluate its flag
+  # combinations against the GGUF header before anything is loaded.
   $py = (Get-Content (Join-Path $CcoRoot 'tests\tuning\apply_profile.py') -Raw) -replace "`r`n", "`n"
   $tmp = Join-Path $env:TEMP ('cco-profile-' + [guid]::NewGuid().ToString('N') + '.json')
   try {
@@ -404,6 +406,14 @@ function Apply-CcoProfile {
       Write-Host "Container-derived threads: -t $($tp.threads) -tb $($tp.threads_batch) (container sees $(Get-CcoContainerCpuCount) CPUs)"
     }
     [System.IO.File]::WriteAllText($tmp, ($p | ConvertTo-Json -Depth 6), (New-Object System.Text.UTF8Encoding($false)))
+    # Read the GGUF header (no weights loaded) and refuse unsafe flag combinations
+    # before anything is loaded.
+    $traits = Get-CcoModelTraits $modelFile $tmp
+    if (-not $traits) { Write-Host 'model_traits detector unavailable; profile apply proceeds without trait checks.' }
+    elseif ($traits.errors) {
+      Write-Host 'Profile apply aborted: model_traits reported errors above.'
+      return $false
+    }
     $c = Run-Docker "cp `"$tmp`" ${CcoContainer}:/tmp/cco-profile.json" 30 $null 2
     if ($c.Exit -ne 0) { Write-Host "Could not copy the profile into the engine: $($c.Text)"; return $false }
   } finally { Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue }

@@ -93,6 +93,43 @@ Two different things:
 
 The model in use is Qwen3-4B-Instruct-2507 IQ4_XS (IQ4_XS weight quant). The KV cache defaults to f16. Q4 KV was **never measured** before v1.1 — the `kvq4_0`, `kvq4_1`, `kvq5_0`, `kvq5_1`, `kviq4_nl` variants were added in v1.1 to probe it.
 
+## Warm-up at engine start
+
+`Send-CcoWarmup` (called from `Ensure-CcoEngine` right after the model loads) sends one real request — the user's own calibrated Claude Code body captured once by `capture-warmup-body.ps1` into `config/warmup-body.json` — with a trivial user message. It primes the KV cache slot with the real system prompt + tools before the first user turn, so the first real turn reuses the primed prefix instead of paying full prompt processing.
+
+The warm-up is **not** a "pong": a pong only caches a few tokens. The warm-up body is the full system prompt + tools, so a cold first turn after engine start processes roughly `cold_tokens - warmup_tokens` new tokens rather than `cold_tokens`.
+
+If `config/warmup-body.json` is missing, warm-up prints a calibration hint and skips (not fatal). `CCO_SKIP_WARMUP=1` disables it entirely.
+
+## Numeric gates
+
+Record these numbers next to each table row so a later reader can judge how strong the evidence is:
+
+| Gate | What it measures | Stated cap |
+|------|------------------|------------|
+| Cold first turn | First user turn after a cold engine start (full prompt processing) | about 1 minute in bare mode (~1,000 prompt tokens at 15-20 t/s) |
+| Median warm turn | Follow-up requests that reuse the primed prefix cache | only new tokens processed |
+| Tool-result token cap | Tokens produced by a single tool result (e.g. a Read of a large file) | stated per task; the 10-12K-token heavy-read task uses one file of about 30K characters (~10-12K tokens as a tool result) |
+
+The heavy-read task (`test-heavy-read.ps1`) forces a ~10-12K-token tool result by having Claude Code read one file of about 30K characters. Run it at least 5 times per model where failures occurred, and classify each failure as wrong answer, invalid tool call, timeout, or refusal. Two runs per cell (e.g. "8/8 vs 7/8") is not a significant difference.
+
+## Test status (baseline profile: Qwen3-4B-Instruct-2507 IQ4_XS, speculation off)
+
+All results below were measured on the no-speculation default profile
+(`config/profiles/qwen3-4b-default.json`, `-t 8 -tb 8`, KV f16). The earlier
+run at 18.4 t/s depth-0 decode used `ngram-mod` speculation, which is **not**
+shipped; do not compare those two numbers.
+
+| Test | Status | Result |
+|------|--------|--------|
+| check_thinking.py (no thinking tags) | PASS | Qwen3-4B says "Four", no thinking/reasoning tags |
+| cache_reuse.py (prefix reuse) | PASS | warm prompt 5.7% of cold; 5.6x wall speedup |
+| depth_test.py | PASS | d0 pp~26.7/gen~18.4; d2000 pp~38.6/gen~9.4; d12000 pp~14.3/gen~1.5; cache 11K warm 0.3% of cold, 22.5x speedup |
+| test-heavy-read.ps1 (10K-token read) | FAIL | 5/5 runs under-counted lines (saw ~half the file) |
+| test-history-edit-cache.ps1 | PENDING | script rewritten; no result reported yet |
+| Granite vs Qwen3.5-4B 10K comparison | PENDING | not done |
+| Steering experiment | PENDING | not done |
+
 ## Results
 
 All results go to `build/tuning/results.jsonl` and `build/tuning/profiles.jsonl`. The best gate-passing candidate on the reference machine: Qwen3-4B-Instruct-2507 IQ4_XS at 10.7 t/s (meets the 10 t/s target).

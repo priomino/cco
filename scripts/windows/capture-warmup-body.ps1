@@ -21,13 +21,14 @@ $ErrorActionPreference = 'Continue'
 $here = if ($PSScriptRoot) { $PSScriptRoot } else { 'C:\projects\claude-code-offline\scripts\windows' }
 . (Join-Path $here 'common.ps1')
 $u8 = New-Object System.Text.UTF8Encoding($false)
-$base = Split-Path $CcoRoot -Parent
 $cur = Get-CcoProfile
 if (-not $cur) { 'No active profile (config/profile.json); run profile-use.ps1 first.'; exit 3 }
 "Capturing warm-up body for $($cur.model.file) ($($cur.name))"
 
-# Scratch directory outside the repo so calibration noise doesn't pollute repo state.
-$dir = Join-Path $base 'cco-warmup-capture'
+# Scratch directory inside the repo (gitignored via build/).
+$runsDir = Join-Path $CcoRoot 'build\tuning\runs'
+New-Item -ItemType Directory -Force -Path $runsDir | Out-Null
+$dir = Join-Path $runsDir 'cco-warmup-capture'
 if (Test-Path -LiteralPath $dir) { Remove-Item -LiteralPath $dir -Recurse -Force }
 New-Item -ItemType Directory -Force -Path $dir | Out-Null
 

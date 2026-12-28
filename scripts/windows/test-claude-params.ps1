@@ -6,9 +6,9 @@ $ErrorActionPreference = 'Continue'
 $here = if ($PSScriptRoot) { $PSScriptRoot } else { 'C:\projects\claude-code-offline\scripts\windows' }
 . (Join-Path $here 'common.ps1')
 $claude = Join-Path $here 'claude.ps1'
-$base = Split-Path $CcoRoot -Parent
-$proj = Join-Path $base 'cco-params-test'
-$extra = Join-Path $base 'cco-params-extra'
+$runsDir = Join-Path $CcoRoot 'build\tuning\runs'
+$proj = Join-Path $runsDir 'cco-params-test'
+$extra = Join-Path $runsDir 'cco-params-extra'
 $script:fails = 0
 function Check([string]$name, [bool]$ok, [string]$detail = '') {
   if (-not $ok) { $script:fails++ }

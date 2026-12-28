@@ -14,6 +14,7 @@ param([switch]$Keep, [switch]$SkipLlm)
 $ErrorActionPreference = 'Continue'
 $here = if ($PSScriptRoot) { $PSScriptRoot } else { 'C:\projects\claude-code-offline\scripts\windows' }
 . (Join-Path $here 'common.ps1')
+$runsDir = Join-Path $CcoRoot 'build\tuning\runs'
 $u8 = New-Object System.Text.UTF8Encoding($false)
 $extra = @(); $sawDD = $false
 foreach ($a in $args) { if (-not $sawDD -and "$a" -eq '--') { $sawDD = $true; continue }; $extra += "$a" }
@@ -137,7 +138,7 @@ echo 'MCP bridge is ready.'
 echo ''
 echo '=== Demo Folder ==='
 
-$demo = Join-Path (Split-Path $CcoRoot -Parent) 'cco-mcp-demo'
+$demo = Join-Path $runsDir 'cco-mcp-demo'
 if (Test-Path -LiteralPath $demo) { Remove-Item -LiteralPath $demo -Recurse -Force }
 New-Item -ItemType Directory -Force -Path $demo | Out-Null
 [System.IO.File]::WriteAllText((Join-Path $demo 'notes.txt'), "hello world.`n")

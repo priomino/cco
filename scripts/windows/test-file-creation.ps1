@@ -5,12 +5,14 @@ $ErrorActionPreference = 'Continue'
 $here = if ($PSScriptRoot) { $PSScriptRoot } else { 'C:\projects\claude-code-offline\scripts\windows' }
 . (Join-Path $here 'common.ps1')
 Start-Transcript -Path (Join-Path $here 'test-file-creation-report.txt') -Force | Out-Null
-$base = Split-Path $CcoRoot -Parent
+# Runs go inside the repo (gitignored via build/), not outside it.
+$runsDir = Join-Path $CcoRoot 'build\tuning\runs'
+New-Item -ItemType Directory -Force -Path $runsDir | Out-Null
 $prompt = 'Create a file named hello.py that prints hello world. Then create a file named todo.md with three bullet points about learning Python.'
 $results = [ordered]@{}
 function Finish([int]$code) {
   & (Join-Path $here 'down.ps1') | Out-Null
-  if (-not $Keep) { foreach ($m in $Modes) { Remove-Item -LiteralPath (Join-Path $base "cco-filetest-$m") -Recurse -Force -ErrorAction SilentlyContinue } }
+  if (-not $Keep) { foreach ($m in $Modes) { Remove-Item -LiteralPath (Join-Path $runsDir "cco-filetest-$m") -Recurse -Force -ErrorAction SilentlyContinue } }
   Write-Host ""
   Write-Host ("RESULT: " + (($results.GetEnumerator() | ForEach-Object { "$($_.Key)=$($_.Value)" }) -join ' ') + " EXIT=$code")
   Write-Host "=== TEST-FILE-CREATION COMPLETE ==="
@@ -23,7 +25,7 @@ Section 'Engine'
 if ($LASTEXITCODE -ne 0 -and $LASTEXITCODE -ne 4) { 'The engine did not start; see above.'; Finish 1 }
 
 foreach ($mode in $Modes) {
-  $dir = Join-Path $base "cco-filetest-$mode"
+  $dir = Join-Path $runsDir "cco-filetest-$mode"
   if (Test-Path -LiteralPath $dir) { Remove-Item -LiteralPath $dir -Recurse -Force }
   New-Item -ItemType Directory -Force -Path $dir | Out-Null
   Section "Mode $mode (up to 40 minutes)"

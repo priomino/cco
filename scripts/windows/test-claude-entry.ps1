@@ -5,7 +5,8 @@ $ErrorActionPreference = 'Continue'
 $here = if ($PSScriptRoot) { $PSScriptRoot } else { 'C:\projects\claude-code-offline\scripts\windows' }
 . (Join-Path $here 'common.ps1')
 Start-Transcript -Path (Join-Path $here 'test-claude-entry-report.txt') -Force | Out-Null
-$demo = Join-Path (Split-Path $CcoRoot -Parent) 'cco-demo-project'
+$runsDir = Join-Path $CcoRoot 'build\tuning\runs'
+$demo = Join-Path $runsDir 'cco-demo-project'
 $script:result = 'NOT RUN'
 function Finish([int]$code) {
   if (-not $Keep) { Remove-Item -LiteralPath $demo -Recurse -Force -ErrorAction SilentlyContinue }

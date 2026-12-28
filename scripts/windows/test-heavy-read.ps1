@@ -11,7 +11,9 @@ $ErrorActionPreference = 'Continue'
 $here = if ($PSScriptRoot) { $PSScriptRoot } else { 'C:\projects\claude-code-offline\scripts\windows' }
 . (Join-Path $here 'common.ps1')
 $u8 = New-Object System.Text.UTF8Encoding($false)
-$base = Split-Path $CcoRoot -Parent
+# Runs go inside the repo (gitignored via build/), not outside it.
+$runsDir = Join-Path $CcoRoot 'build\tuning\runs'
+New-Item -ItemType Directory -Force -Path $runsDir | Out-Null
 $cur = Get-CcoProfile
 if (-not $cur) { 'No active profile (config/profile.json); run profile-use.ps1 first.'; exit 3 }
 "Testing model: $($cur.model.file) ($($cur.name)) over $Runs runs"
@@ -27,7 +29,7 @@ $fileContent = $contentBuilder.ToString()
 # Pre-create all project dirs with data.txt so Claude only reads (tool result).
 $dirs = @()
 for ($run = 1; $run -le $Runs; $run++) {
-  $dir = Join-Path $base ("cco-heavy-read-run" + $run)
+  $dir = Join-Path $runsDir ("cco-heavy-read-run" + $run)
   if (Test-Path -LiteralPath $dir) { Remove-Item -LiteralPath $dir -Recurse -Force }
   New-Item -ItemType Directory -Force -Path $dir | Out-Null
   [System.IO.File]::WriteAllText((Join-Path $dir 'data.txt'), $fileContent, $u8)

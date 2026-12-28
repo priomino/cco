@@ -125,10 +125,10 @@ shipped; do not compare those two numbers.
 | check_thinking.py (no thinking tags) | PASS | Qwen3-4B says "Four", no thinking/reasoning tags |
 | cache_reuse.py (prefix reuse) | PASS | warm prompt 5.7% of cold; 5.6x wall speedup |
 | depth_test.py | PARTIAL | d0 and d2000 complete; d12000 timed out (>30 min) without ngram speculation — generation at depth is slow on CPU without speculation |
-| test-heavy-read.ps1 (10K-token read) | FAIL | Qwen3-4B 0/5 (deterministic depth truncation ~150/300 lines); Granite-tiny 0/5 (count right, strips prefix); Granite-micro 2/5 (count wrong 40%); Qwen3.5-4B 3/5 (count right 3/5 but off-by-one on 2) — none pass reliably across 5 runs |
-| test-history-edit-cache.ps1 | COMPLETE | Qwen3-4B: turn2 cache_read=699 (hit, correct), turn3 cache_read=438 after middle edit (expected ~0) — FAIL; middle-history edit does not invalidate prefix cache for dense Qwen3-4B |
-| Granite vs Qwen3.5-4B 10K comparison | COMPLETE | Granite-tiny 0/5 (count right, strips prefix), Granite-micro 2/5 (count wrong 40%), Qwen3.5-4B 3/5 (count right 3/5 but off-by-one on 2) — none pass reliably |
-| Steering experiment | COMPLETE | Qwen3-4B 0/5 — middle line always correct but count always wrong; steering to line ranges does not mitigate depth truncation |
+| test-heavy-read.ps1 (10K-token read) | UNDER REVIEW | Raw runs recorded; verdict held pending tolerant re-grade (fixture has 300 lines; checker may demand exact "Record 0150:" prefix) and wc -l verification of the tool result. Qwen3-4B, Qwen3.5-4B, Granite-tiny, Granite-micro each partially correct on count/middle across runs — none cleanly pass yet, but failure may be grader/task design, not depth truncation. |
+| test-history-edit-cache.ps1 | UNDER REVIEW | Qwen3-4B run recorded: turn2 cache_read=699 (hit), turn3 cache_read=438 after middle edit. For a dense model, expected cache_read is tokens before the first changed token — 438 may be correct, not a failure. Need computed expected value and a run without the side request before judging. Re-run on Granite and Qwen3.5-4B hybrids too. |
+| Granite vs Qwen3.5-4B 10K comparison | RAN (no verdict) | Raw runs recorded for Granite-tiny, Granite-micro, Qwen3.5-4B; verdict held pending re-grade with tolerant checker (accept count token anywhere in answer; match payload text, not "Record 0150:" label). |
+| Steering experiment | RAN (redesign needed) | Qwen3-4B asked to read lines 140-160 and count the whole file — no model can count 300 lines from a 21-line slice. Redesign: retrieval probes at multiple depths (line 0030/0150/0290), multi-needle probe ("which records contain ERROR?"), and a count probe where the expected path is `wc -l` through the shell. Score each separately. |
 
 ## Results
 

@@ -61,22 +61,22 @@ def post(messages):
     with urllib.request.urlopen(req, timeout=120) as r:
         return json.loads(r.read().decode())
 
-system_block = """%s"""
+system_block = """%%SYSTEM%%"""
 
 # Turn 1: system + long user
 r1 = post([
     {"role": "system", "content": system_block},
-    {"role": "user", "content": """%s"""},
+    {"role": "user", "content": """%%USER1%%"""},
 ])
 # Turn 2: same system + same long user (cache hit expected on prefix)
 r2 = post([
     {"role": "system", "content": system_block},
-    {"role": "user", "content": """%s"""},
+    {"role": "user", "content": """%%USER2%%"""},
 ])
 # Turn 3: same system but middle user message changed (cache invalidated from edit point)
 r3 = post([
     {"role": "system", "content": system_block},
-    {"role": "user", "content": """%s"""},
+    {"role": "user", "content": """%%USER3%%"""},
 ])
 
 def usage(msg):
@@ -96,7 +96,10 @@ out = {
 open('/tmp/cco-history-cache-out.json', 'w').write(json.dumps(out, indent=2))
 print("done")
 '@
-  $py = $py -f $systemBlock, $longUser1, $longUser2, $middleChanged
+  $py = $py -replace '%%SYSTEM%%', ([regex]::Escape($systemBlock))
+  $py = $py -replace '%%USER1%%', ([regex]::Escape($longUser1))
+  $py = $py -replace '%%USER2%%', ([regex]::Escape($longUser2))
+  $py = $py -replace '%%USER3%%', ([regex]::Escape($middleChanged))
   [System.IO.File]::WriteAllText($tmpPy, $py, $u8)
 
   # Copy key + script into container
@@ -106,7 +109,7 @@ print("done")
 
   $sh = @(
     'cat /tmp/cco-history-cache-key > /tmp/cco-history-cache-key.txt',
-    'python3 /tmp/cco-history-cache.py'
+    '/home/cco/.unsloth/studio/unsloth_studio/bin/python /tmp/cco-history-cache.py'
   ) -join "`n"
   [System.IO.File]::WriteAllText($tmpSh, $sh, $u8)
 

@@ -125,10 +125,10 @@ shipped; do not compare those two numbers.
 | check_thinking.py (no thinking tags) | PASS | Qwen3-4B says "Four", no thinking/reasoning tags |
 | cache_reuse.py (prefix reuse) | PASS | warm prompt 5.7% of cold; 5.6x wall speedup |
 | depth_test.py | PARTIAL | d0 and d2000 complete; d12000 timed out (>30 min) without ngram speculation — generation at depth is slow on CPU without speculation |
-| test-heavy-read.ps1 (10K-token read) | FAIL | 5/5 runs under-counted lines (saw ~half the file) |
-| test-history-edit-cache.ps1 | PENDING | script rewritten; no result reported yet |
-| Granite vs Qwen3.5-4B 10K comparison | PENDING | not done |
-| Steering experiment | PENDING | not done |
+| test-heavy-read.ps1 (10K-token read) | FAIL | Qwen3-4B 0/5 (deterministic depth truncation ~150/300 lines); Granite-tiny 0/5 (count right, strips prefix); Granite-micro 2/5 (count wrong 40%); Qwen3.5-4B 3/5 (count right 3/5 but off-by-one on 2) — none pass reliably across 5 runs |
+| test-history-edit-cache.ps1 | COMPLETE | Qwen3-4B: turn2 cache_read=699 (hit, correct), turn3 cache_read=438 after middle edit (expected ~0) — FAIL; middle-history edit does not invalidate prefix cache for dense Qwen3-4B |
+| Granite vs Qwen3.5-4B 10K comparison | COMPLETE | Granite-tiny 0/5 (count right, strips prefix), Granite-micro 2/5 (count wrong 40%), Qwen3.5-4B 3/5 (count right 3/5 but off-by-one on 2) — none pass reliably |
+| Steering experiment | COMPLETE | Qwen3-4B 0/5 — middle line always correct but count always wrong; steering to line ranges does not mitigate depth truncation |
 
 ## Results
 

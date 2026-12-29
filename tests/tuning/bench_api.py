@@ -34,6 +34,9 @@ VARIANTS = {
     "ngram_simple": {"fields": {}, "extras": ["-tb", "12", "--spec-type", "ngram-simple"], "drop": ["speculative_type"], "expect": {"threads_batch": "12"}},
     "ngram_map_k": {"fields": {}, "extras": ["-tb", "12", "--spec-type", "ngram-map-k"], "drop": ["speculative_type"], "expect": {"threads_batch": "12"}},
     "ngram_mod": {"fields": {}, "extras": ["-tb", "12", "--spec-type", "ngram-mod"], "drop": ["speculative_type"], "expect": {"threads_batch": "12"}},
+    "ngram_mod_n2": {"fields": {}, "extras": ["-tb", "12", "--spec-type", "ngram-mod", "--spec-draft-n-max", "2"], "drop": ["speculative_type"], "expect": {"threads_batch": "12"}},
+    "ngram_mod_n4": {"fields": {}, "extras": ["-tb", "12", "--spec-type", "ngram-mod", "--spec-draft-n-max", "4"], "drop": ["speculative_type"], "expect": {"threads_batch": "12"}},
+    "ngram_mod_n8": {"fields": {}, "extras": ["-tb", "12", "--spec-type", "ngram-mod", "--spec-draft-n-max", "8"], "drop": ["speculative_type"], "expect": {"threads_batch": "12"}},
     "prio2": {"fields": {}, "extras": ["-tb", "12", "--prio", "2"], "expect": {"threads_batch": "12"}},
     "kvq8": {"fields": {"cache_type_kv": "q8_0"}, "extras": ["-tb", "12"], "expect": {"threads_batch": "12", "kv_k": "q8_0"}},
     "kvq4_0": {"fields": {"cache_type_kv": "q4_0"}, "extras": ["-tb", "12"], "expect": {"threads_batch": "12", "kv_k": "q4_0"}},
@@ -42,6 +45,11 @@ VARIANTS = {
     "kvq5_1": {"fields": {"cache_type_kv": "q5_1"}, "extras": ["-tb", "12"], "expect": {"threads_batch": "12", "kv_k": "q5_1"}},
     "kviq4_nl": {"fields": {"cache_type_kv": "iq4_nl"}, "extras": ["-tb", "12"], "expect": {"threads_batch": "12", "kv_k": "iq4_nl"}},
     "t8": {"fields": {}, "extras": ["-t", "8"], "expect": {"threads": "8", "threads_batch": "6"}},
+    "t8_tb8": {"fields": {}, "extras": ["-t", "8", "-tb", "8"], "expect": {"threads": "8", "threads_batch": "8"}},
+    "t8_tb10": {"fields": {}, "extras": ["-t", "8", "-tb", "10"], "expect": {"threads": "8", "threads_batch": "10"}},
+    "t8_tb12": {"fields": {}, "extras": ["-t", "8", "-tb", "12"], "expect": {"threads": "8", "threads_batch": "12"}},
+    "t6_tb6": {"fields": {}, "extras": ["-t", "6", "-tb", "6"], "expect": {"threads": "6", "threads_batch": "6"}},
+    "t6_tb12": {"fields": {}, "extras": ["-t", "6", "-tb", "12"], "expect": {"threads": "6", "threads_batch": "12"}},
     "lm_none": {"fields": {"load_mode": "none"}, "extras": ["-tb", "12"], "expect": {"threads_batch": "12"}, "bench": ["story"]},
     "lm_mmap": {"fields": {"load_mode": "mmap"}, "extras": ["-tb", "12"], "expect": {"threads_batch": "12"}, "bench": ["story"]},
     "lm_dio": {"fields": {"load_mode": "dio"}, "extras": ["-tb", "12"], "expect": {"threads_batch": "12"}, "bench": ["story"]},
@@ -52,6 +60,7 @@ VARIANTS = {
     "draft05_n16": {"fields": {}, "extras": ["-tb", "12", "--spec-type", "draft-simple", "--spec-draft-model", "/models/Qwen2.5-0.5B-Instruct-Q4_K_M.gguf", "--spec-draft-n-max", "16"], "drop": ["speculative_type"], "expect": {"threads_batch": "12"}},
     "draft05_mod": {"fields": {}, "extras": ["-tb", "12", "--spec-type", "draft-simple,ngram-mod", "--spec-draft-model", "/models/Qwen2.5-0.5B-Instruct-Q4_K_M.gguf", "--spec-draft-n-max", "8"], "drop": ["speculative_type"], "expect": {"threads_batch": "12"}},
     "draft03_n3_q3": {"fields": {}, "extras": ["-tb", "12", "--spec-type", "draft-simple", "--spec-draft-model", "/models/Qwen2.5-0.5B-Instruct-Q3_K_M.gguf", "--spec-draft-n-max", "3"], "drop": ["speculative_type"], "expect": {"threads_batch": "12"}},
+"draft03_n3_q3_tb8": {"fields": {}, "extras": ["-tb", "8", "--spec-type", "draft-simple", "--spec-draft-model", "/models/Qwen2.5-0.5B-Instruct-Q3_K_M.gguf", "--spec-draft-n-max", "3"], "drop": ["speculative_type"], "expect": {"threads_batch": "8"}},
     "draft03_n4_q3": {"fields": {}, "extras": ["-tb", "12", "--spec-type", "draft-simple", "--spec-draft-model", "/models/Qwen2.5-0.5B-Instruct-Q3_K_M.gguf", "--spec-draft-n-max", "4"], "drop": ["speculative_type"], "expect": {"threads_batch": "12"}},
 }
 
@@ -116,6 +125,23 @@ def newest_log():
     return max(files, key=os.path.getmtime) if files else None
 
 
+def server_cmdline():
+    """Return the cmdline of the running llama-server child process, if any."""
+    try:
+        for p in os.listdir("/proc"):
+            if not p.isdigit():
+                continue
+            try:
+                cmd = open("/proc/%s/cmdline" % p, "rb").read().replace(b"\0", b" ").decode("utf-8", "replace")
+            except Exception:
+                continue
+            if "/llama-server " in cmd and "llama-server" in cmd:
+                return cmd.strip()[:200]
+    except Exception:
+        pass
+    return "?"
+
+
 def applied(log):
     txt = open(log, errors="replace").read()
 
@@ -125,7 +151,7 @@ def applied(log):
     spec = re.search(r"(?i)((?:speculative|spec-type|spec_type|ngram|draft)[^\n]{0,110})", txt)
     return {"threads": first(r"n_threads = (\d+) \(n_threads_batch = (\d+)\)", 1),
             "threads_batch": first(r"n_threads = (\d+) \(n_threads_batch = (\d+)\)", 2),
-            "n_batch": first(r"n_batch\s*=\s*(\d+)"), "n_ubatch": first(r"n_ubatch\s*=\s*(\d+)"),
+            "n_batch": first(r"n_batch\s*=\s*(\d+)"), "n_ubatch": first(r"n_ubatch\s*=\s(\d+)"),
             "kv_k": first(r"K \((\w+)\)"), "slots": first(r"n_slots = (\d+)"),
             "spec": spec.group(1).strip()[:110] if spec else "-"}
 
@@ -259,6 +285,7 @@ def main():
                 else:
                     print("  copy %d: no timing lines in the log" % i, flush=True)
         res = {"variant": name, "load_s": round(secs, 1), "applied": ap, "check": "ok" if not bad else "; ".join(bad),
+               "cmdline": server_cmdline(),
                "story_prompt_tps": round(avg(story, "prompt_tps"), 2), "story_gen_tps": round(avg(story, "gen_tps"), 2),
                "copy_gen_tps": round(avg(copy, "gen_tps"), 2)}
         print("  RESULT %s: story prompt %.1f / gen %.1f t/s; copy gen %.1f t/s" % (name, res["story_prompt_tps"], res["story_gen_tps"], res["copy_gen_tps"]), flush=True)

@@ -5,7 +5,8 @@ $ErrorActionPreference = 'Continue'
 $here = if ($PSScriptRoot) { $PSScriptRoot } else { 'C:\projects\claude-code-offline\scripts\windows' }
 . (Join-Path $here 'common.ps1')
 Start-Transcript -Path (Join-Path $here 'test-tool-reliability-report.txt') -Force | Out-Null
-$dir = Join-Path (Split-Path $CcoRoot -Parent) 'cco-reliability'
+$runsDir = Join-Path $CcoRoot 'build\tuning\runs'
+$dir = Join-Path $runsDir 'cco-reliability'
 $prompt = 'Create a file named hello.py that prints hello world. Then in notes.txt replace every word foo with bar.'
 $summary = New-Object System.Collections.ArrayList
 function Reset-Dir {

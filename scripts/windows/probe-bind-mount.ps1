@@ -5,6 +5,7 @@ $ErrorActionPreference = 'Continue'
 $here = if ($PSScriptRoot) { $PSScriptRoot } else { 'C:\projects\claude-code-offline\scripts\windows' }
 . (Join-Path $here 'common.ps1')
 Start-Transcript -Path (Join-Path $here 'probe-bind-mount-report.txt') -Force | Out-Null
+$runsDir = Join-Path $CcoRoot 'build\tuning\runs'
 $script:best = 'NONE'
 function Finish([int]$code) {
   Write-Host ""
@@ -36,7 +37,7 @@ if ($r.TimedOut -or $r.Exit -ne 0) { 'Daemon not answering (see troubleshooting:
 $r = Run-Docker "image inspect --format `"{{.Id}}`" ${img}:cli" 20 $null 2
 if ($r.Exit -ne 0) { "Image ${img}:cli not found; run build-claude.ps1 first."; Finish 3 }
 
-$testDir = Join-Path (Split-Path $CcoRoot -Parent) 'cco-bind-test'
+$testDir = Join-Path $runsDir 'cco-bind-test'
 New-Item -ItemType Directory -Force -Path $testDir | Out-Null
 Remove-Item (Join-Path $testDir 'from-container.txt') -ErrorAction SilentlyContinue
 [System.IO.File]::WriteAllText((Join-Path $testDir 'hello.txt'), "hello from windows`n")

@@ -6,7 +6,8 @@ $ErrorActionPreference = 'Continue'
 $here = if ($PSScriptRoot) { $PSScriptRoot } else { 'C:\projects\claude-code-offline\scripts\windows' }
 . (Join-Path $here 'common.ps1')
 Start-Transcript -Path (Join-Path $here 'verify-offline-report.txt') -Force | Out-Null
-$demo = Join-Path (Split-Path $CcoRoot -Parent) 'cco-offline-demo'
+$runsDir = Join-Path $CcoRoot 'build\tuning\runs'
+$demo = Join-Path $runsDir 'cco-offline-demo'
 $script:result = 'NOT RUN'
 function Finish([int]$code) {
   & (Join-Path $here 'down.ps1') | Out-Null

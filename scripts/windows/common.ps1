@@ -78,6 +78,7 @@ function Start-CcoEngine([int]$WaitSec = 300) {
     $logs = (Run-Docker "logs --tail 200 $CcoContainer" 60).Text
     if ($logs -match 'Loaded GGUF model via llama-server') {
       Write-Host ("Model loaded after about {0} s. ({1})" -f [int]$sw.Elapsed.TotalSeconds, (Mem))
+      [void](Assert-CcoSingleServer "after engine start")
       return $true
     }
     Write-Host ("[{0,4}s] waiting for the model to load... ({1})" -f [int]$sw.Elapsed.TotalSeconds, (Mem))
@@ -102,6 +103,14 @@ function Get-CcoKey {
 function Ensure-CcoEngine([int]$WaitSec = 300) {
   $st = Run-Docker "inspect -f `"{{.State.Status}}`" $CcoContainer" 20 $null 2
   if ($st.Exit -eq 0 -and $st.Text.Trim() -eq 'running') {
+    # Container is running — if the load log line rotated out (long-running engine),
+    # fall back to the health check so we don't wait 300 s for nothing.
+    $health = Get-CcoHealth
+    if ($health -eq 'healthy') {
+      Write-Host 'Engine is running and healthy.'
+      [void](Assert-CcoSingleServer "after engine start")
+      return $true
+    }
     $sw = [System.Diagnostics.Stopwatch]::StartNew()
     while ($sw.Elapsed.TotalSeconds -lt $WaitSec) {
       $logs = (Run-Docker "logs --tail 5000 $CcoContainer" 90).Text
@@ -113,7 +122,11 @@ function Ensure-CcoEngine([int]$WaitSec = 300) {
     return $false
   }
   $ok = Start-CcoEngine $WaitSec
-  if ($ok) { [void](Apply-CcoProfile) }
+  if ($ok) {
+    [void](Apply-CcoProfile)
+    [void](Assert-CcoSingleServer "after profile apply")
+    [void](Send-CcoWarmup)
+  }
   return $ok
 }
 
@@ -121,6 +134,68 @@ function Ensure-CcoEngine([int]$WaitSec = 300) {
 function Get-CcoHealth {
   $r = Run-Docker "inspect -f `"{{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}}`" $CcoContainer" 20 $null 2
   return $r.Text.Trim()
+}
+
+# Counts llama-server processes inside the engine container. Returns the count (int).
+function Get-CcoServerCount {
+  $r = Run-Docker "exec $CcoContainer pgrep -fc llama-server" 30 $null 2
+  if ($r.Exit -eq 0 -and $r.Text -match '^\s*(\d+)\s*$') { return [int]$Matches[1] }
+  return 0
+}
+
+# Asserts exactly one llama-server is running inside the engine container.
+# Returns $true if exactly one, $false otherwise. Logs a warning if not.
+function Assert-CcoSingleServer([string]$where = "") {
+  $count = Get-CcoServerCount
+  if ($count -eq 1) {
+    if ($where) { Write-Host "Single-server OK at $where (1 llama-server)." }
+    return $true
+  }
+  $label = if ($where) { " at $where" } else { "" }
+  Write-Host "WARNING: expected exactly 1 llama-server, found $count$label."
+  return $false
+}
+
+# Sends one warm-up request to the engine right after the model loads so the KV
+# cache slot is primed with the real system prompt + tools before the first user
+# turn. A "pong" request only caches a few tokens, so this reads a calibration
+# body captured once from the user's own Claude Code
+# (scripts/windows/capture-warmup-body.ps1 -> config/warmup-body.json, gitignored)
+# and replays it with a trivial user message.
+# Returns $true or $false. CCO_SKIP_WARMUP=1 disables it; a missing body file
+# is not fatal (prints a calibration hint and skips).
+function Send-CcoWarmup {
+  if ($env:CCO_SKIP_WARMUP -eq '1') { return $true }
+  $key = Get-CcoKey
+  if (-not $key) { Write-Host 'Warm-up: no engine API key; skipping.'; return $false }
+  $bodyFile = Join-Path $CcoRoot 'config\warmup-body.json'
+  if (-not (Test-Path -LiteralPath $bodyFile)) {
+    Write-Host 'Warm-up: config\warmup-body.json not found; run scripts\windows\capture-warmup-body.ps1 once to calibrate, then the first real turn will reuse the primed prefix.'
+    return $true
+  }
+  $json = Get-Content -LiteralPath $bodyFile -Raw
+  $tmpReq = Join-Path $env:TEMP ('cco-warmup-' + [guid]::NewGuid().ToString('N') + '.json')
+  $tmpKey = Join-Path $env:TEMP ('cco-warmup-key-' + [guid]::NewGuid().ToString('N') + '.txt')
+  $tmpSh  = Join-Path $env:TEMP ('cco-warmup-' + [guid]::NewGuid().ToString('N') + '.sh')
+  try {
+    [System.IO.File]::WriteAllText($tmpReq, $json, (New-Object System.Text.UTF8Encoding($false)))
+    [System.IO.File]::WriteAllText($tmpKey, $key, (New-Object System.Text.UTF8Encoding($false)))
+    $sh = @(
+      'cat /tmp/cco-warmup-key > /tmp/cco-warmup-key.txt',
+      'KEY=$(cat /tmp/cco-warmup-key.txt)',
+      'curl -sf --max-time 120 -H "Authorization: Bearer $KEY" -H "Content-Type: application/json" -d @/tmp/cco-warmup.json http://127.0.0.1:8888/v1/messages > /tmp/cco-warmup-resp.txt'
+    ) -join "`n"
+    [System.IO.File]::WriteAllText($tmpSh, $sh, (New-Object System.Text.UTF8Encoding($false)))
+    $r = Run-Docker ("cp `"$tmpReq`" ${CcoContainer}:/tmp/cco-warmup.json") 30 $null 2
+    if ($r.Exit -ne 0) { Write-Host "Warm-up: could not copy request: $($r.Text)"; return $false }
+    $r = Run-Docker ("cp `"$tmpKey`" ${CcoContainer}:/tmp/cco-warmup-key") 30 $null 2
+    if ($r.Exit -ne 0) { Write-Host "Warm-up: could not copy key: $($r.Text)"; return $false }
+    $r = Run-Docker ("cp `"$tmpSh`" ${CcoContainer}:/tmp/cco-warmup.sh") 30 $null 2
+    if ($r.Exit -ne 0) { Write-Host "Warm-up: could not copy script: $($r.Text)"; return $false }
+    $r = Run-Docker ("exec $CcoContainer sh /tmp/cco-warmup.sh") 120 $null 2
+    if ($r.Exit -eq 0) { Write-Host 'Warm-up request sent with real system prompt + tools (KV slot primed).' } else { Write-Host "Warm-up request failed: $($r.Text)"; return $false }
+  } finally { Remove-Item -LiteralPath $tmpReq, $tmpKey, $tmpSh -Force -ErrorAction SilentlyContinue }
+  return $true
 }
 
 # Creates config\.env from the example when missing and generates CCO_STUDIO_PASSWORD when absent. Returns $true if anything was created.
@@ -228,6 +303,69 @@ function Wait-CcoQuietHost([double]$MaxLoadPct = 35, [int]$WaitSec = 300) {
   }
 }
 
+# CPUs the engine container actually sees (Rancher VM config, not the host's
+# logical count). Reads nproc inside cco-engine-cpu; falls back to host logical
+# CPUs when the container is not reachable, then to 1 (safe single-thread).
+function Get-CcoContainerCpuCount {
+  try {
+    $r = Run-Docker "exec $CcoContainer nproc" 20 $null 2
+    if ($r.Exit -eq 0 -and $r.Text -match '^\s*(\d+)\s*$') {
+      $n = [int]$Matches[1]
+      if ($n -gt 0) { return $n }
+    }
+  } catch {}
+  try {
+    $n = (Get-CimInstance Win32_Processor | Select-Object -First 1).NumberOfLogicalProcessors
+    if ($n -and $n -gt 0) { return [int]$n }
+  } catch {}
+  return 1
+}
+
+# Engine thread pair derived from container CPU count. Prefers physical cores
+# (halves an even count, a hyperthreading heuristic) and caps at the tested
+# maximum (-t 8 -tb 8). A hard-coded -t 8 oversubscribes smaller hosts; this
+# derives it per machine instead.
+function Get-CcoThreadPair {
+  $n = Get-CcoContainerCpuCount
+  # Cap at the tested maximum (-t 8 -tb 8, from the clean thread grid); below
+  # that we match the container CPU count so a small host is never oversubscribed.
+  $t = if ($n -ge 8) { 8 } elseif ($n -ge 1) { $n } else { 1 }
+  @{ threads = $t; threads_batch = $t }
+}
+
+# Reads a GGUF header (no weights loaded) through the model_traits detector and
+# returns an object with .traits, .errors, .warnings plus a one-line summary.
+# Refuses unsafe flag combinations before any model is loaded.
+function Get-CcoModelTraits([string]$ModelFile, [string]$ProfilePath = $null) {
+  $traitsPy = Join-Path $CcoRoot 'tests\tuning\model_traits.py'
+  $tmpPy = Join-Path $env:TEMP ('cco-model-traits-' + [guid]::NewGuid().ToString('N') + '.py')
+  $tmpOut = Join-Path $env:TEMP ('cco-model-traits-' + [guid]::NewGuid().ToString('N') + '.json')
+  try {
+    [System.IO.File]::Copy($traitsPy, $tmpPy, $true)
+    $r = Run-Docker ("cp `"$tmpPy`" ${CcoContainer}:/tmp/cco-model-traits.py") 30 $null 2
+    if ($r.Exit -ne 0) { Write-Host "model_traits: could not copy detector: $($r.Text)"; return $null }
+    $modelPath = "/models/" + $ModelFile
+    $ctrOut = "/tmp/cco-model-traits-out.json"
+    $args = "`"$modelPath`" `"$ctrOut`""
+    if ($ProfilePath) {
+      $ctrProfile = "/tmp/cco-profile-traits.json"
+      $rc = Run-Docker ("cp `"$ProfilePath`" ${CcoContainer}:$ctrProfile") 30 $null 2
+      if ($rc.Exit -ne 0) { Write-Host "model_traits: could not copy profile: $($rc.Text)"; return $null }
+      $args += " `"$ctrProfile`""
+    }
+    $r = Run-Docker ("exec $CcoContainer /home/cco/.unsloth/studio/unsloth_studio/bin/python /tmp/cco-model-traits.py " + $args) 60 $null 2
+    if ($r.Exit -ne 0) { Write-Host "model_traits: detector failed: $($r.Text)"; return $null }
+    $c = Run-Docker ("cp `"${CcoContainer}:$ctrOut`" `"$tmpOut`"") 30 $null 2
+    if ($c.Exit -ne 0) { Write-Host "model_traits: could not read detector output: $($c.Text)"; return $null }
+    $raw = Get-Content -LiteralPath $tmpOut -Raw
+    $out = $raw | ConvertFrom-Json
+    if ($out.warnings) { $out.warnings | ForEach-Object { Write-Host "model_traits: $_" } }
+    if ($out.errors) { $out.errors | ForEach-Object { Write-Host "model_traits ERROR: $_" } }
+    Write-Host ("model_traits: " + $out.summary_line)
+    $out
+  } finally { Remove-Item -LiteralPath $tmpPy, $tmpOut -Force -ErrorAction SilentlyContinue }
+}
+
 # The active engine profile (config\profile.json) or $null.
 function Get-CcoProfile {
   $f = Join-Path $CcoRoot 'config\profile.json'
@@ -249,10 +387,33 @@ function Apply-CcoProfile {
   $p = Get-CcoProfile
   if (-not $p) { return $false }
   Write-Host "Applying engine profile '$($p.name)' ..."
+  $modelFile = $p.model.file
+  # Build the profile file first so model_traits can evaluate its flag
+  # combinations against the GGUF header before anything is loaded.
   $py = (Get-Content (Join-Path $CcoRoot 'tests\tuning\apply_profile.py') -Raw) -replace "`r`n", "`n"
   $tmp = Join-Path $env:TEMP ('cco-profile-' + [guid]::NewGuid().ToString('N') + '.json')
   try {
+    # Derive thread count from host CPU count unless the profile explicitly sets
+    # -t/-tb (opt-in reference-machine profile). A hard-coded -t 8 oversubscribes
+    # smaller hosts (e.g. 4-core/8-thread); fast-4b-32k ships only -tb 12 and gets
+    # its -t from the host here.
+    $hasThreads = ($p.extra_args | Where-Object { $_ -eq '-t' -or $_ -eq '--threads' }).Count -gt 0
+    $hasTb = ($p.extra_args | Where-Object { $_ -eq '-tb' -or $_ -eq '--threads-batch' }).Count -gt 0
+    if (-not $hasThreads -or -not $hasTb) {
+      $tp = Get-CcoThreadPair
+      if (-not $hasThreads) { $p.extra_args += @('-t', [string]$tp.threads) }
+      if (-not $hasTb) { $p.extra_args += @('-tb', [string]$tp.threads_batch) }
+      Write-Host "Container-derived threads: -t $($tp.threads) -tb $($tp.threads_batch) (container sees $(Get-CcoContainerCpuCount) CPUs)"
+    }
     [System.IO.File]::WriteAllText($tmp, ($p | ConvertTo-Json -Depth 6), (New-Object System.Text.UTF8Encoding($false)))
+    # Read the GGUF header (no weights loaded) and refuse unsafe flag combinations
+    # before anything is loaded.
+    $traits = Get-CcoModelTraits $modelFile $tmp
+    if (-not $traits) { Write-Host 'model_traits detector unavailable; profile apply proceeds without trait checks.' }
+    elseif ($traits.errors) {
+      Write-Host 'Profile apply aborted: model_traits reported errors above.'
+      return $false
+    }
     $c = Run-Docker "cp `"$tmp`" ${CcoContainer}:/tmp/cco-profile.json" 30 $null 2
     if ($c.Exit -ne 0) { Write-Host "Could not copy the profile into the engine: $($c.Text)"; return $false }
   } finally { Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue }

@@ -266,7 +266,15 @@ $heavyStage = Invoke-Stage -Name 'test-heavy-read' -Run {
   Write-Host 'RESULT: HEAVY_READ_FAIL unknown'; exit 1
 } -TimeoutMin 60
 
-# Stage 6: history-edit-cache — middle-history cache mutation (mandatory for hybrids).
+# Stage 6: cache_test_fixed — corrected history-edit cache test (print_timing based).
+$cacheFixedStage = Invoke-Stage -Name 'cache_test_fixed' -Run {
+  $r = Run-PythonInContainer (Join-Path $CcoRoot 'tests\tuning\cache_test_fixed.py') 300
+  Write-Host $r.Text
+  if ($r.Exit -eq 0) { Write-Host 'RESULT: CACHE_TEST_FIXED_PASS'; exit 0 }
+  Write-Host 'RESULT: CACHE_TEST_FIXED_FAIL'; exit 1
+} -TimeoutMin 15
+
+# Stage 7: history-edit-cache — middle-history cache mutation (mandatory for hybrids).
 $histStage = Invoke-Stage -Name 'test-history-edit-cache' -Run {
   $out = (& (Join-Path $here 'test-history-edit-cache.ps1') -KeepEngine *>&1 | Out-String)
   Write-Host $out
@@ -274,7 +282,7 @@ $histStage = Invoke-Stage -Name 'test-history-edit-cache' -Run {
   Write-Host 'RESULT: HISTORY_EDIT_CACHE_FAIL'; exit 1
 } -TimeoutMin 30
 
-# Stage 7: replay — tool-call validity via session replay (requires a recorded session).
+# Stage 8: replay — tool-call validity via session replay (requires a recorded session).
 $replaySession = Join-Path $CcoRoot 'results\replay-session.jsonl'
 $replayCfg = Join-Path $CcoRoot 'results\replay-config.json'
 if (Test-Path $replaySession -and (Test-Path $replayCfg)) {

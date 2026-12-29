@@ -1,0 +1,10 @@
+{
+  "retrieval_min": 5,
+  "retrieval_total": 6,
+  "count_min": 4,
+  "count_total": 5,
+  "multi_needle_min": 2,
+  "multi_needle_total": 3,
+  "cache_tolerance_tokens": 64,
+  "tool_result_cap_tokens": 2000
+}

@@ -266,7 +266,40 @@ $heavyStage = Invoke-Stage -Name 'test-heavy-read' -Run {
   Write-Host 'RESULT: HEAVY_READ_FAIL unknown'; exit 1
 } -TimeoutMin 60
 
-# Stage 6: history-edit-cache — middle-history cache mutation (mandatory for hybrids).
+# Stage 6: retrieval_probe — payload correctness across depths (uses graded(), gates.json).
+$retrievalStage = Invoke-Stage -Name 'retrieval_probe' -Run {
+  $r = Run-PythonInContainer (Join-Path $CcoRoot 'tests\tuning\probes\retrieval_probe.py') 300
+  Write-Host $r.Text
+  if ($r.Exit -eq 0) { Write-Host 'RESULT: RETRIEVAL_PROBE_PASS'; exit 0 }
+  Write-Host 'RESULT: RETRIEVAL_PROBE_FAIL'; exit 1
+} -TimeoutMin 15
+
+# Stage 7: cache_probe — prefix cache reuse with expected-value via first_diff_token.
+$cacheProbeStage = Invoke-Stage -Name 'cache_probe' -Run {
+  $r = Run-PythonInContainer (Join-Path $CcoRoot 'tests\tuning\probes\cache_probe.py') 300
+  Write-Host $r.Text
+  if ($r.Exit -eq 0) { Write-Host 'RESULT: CACHE_PROBE_PASS'; exit 0 }
+  Write-Host 'RESULT: CACHE_PROBE_FAIL'; exit 1
+} -TimeoutMin 15
+
+# Stage 8: wc -l tool-path probe (count correctness through the live tool path).
+$wcStage = Invoke-Stage -Name 'test-count-wc' -Run {
+  $out = (& (Join-Path $here 'test-count-wc.ps1') -KeepEngine *>&1 | Out-String)
+  $passLine = @($out -split "`n") | Where-Object { $_ -match 'PASS|FAIL' } | Select-Object -Last 1
+  Write-Host $out
+  if ($passLine -match 'PASS') { Write-Host 'RESULT: WC_COUNT_PASS'; exit 0 }
+  Write-Host 'RESULT: WC_COUNT_FAIL'; exit 1
+} -TimeoutMin 30
+
+# Stage 9: multi-needle probe — find marked records at known line numbers (≥2/3).
+$needleStage = Invoke-Stage -Name 'multi_needle_probe' -Run {
+  $r = Run-PythonInContainer (Join-Path $CcoRoot 'tests\tuning\multi_needle_probe.py') 300
+  Write-Host $r.Text
+  if ($r.Exit -eq 0) { Write-Host 'RESULT: MULTI_NEEDLE_PASS'; exit 0 }
+  Write-Host 'RESULT: MULTI_NEEDLE_FAIL'; exit 1
+} -TimeoutMin 15
+
+# Stage 10: history-edit-cache — middle-history cache mutation (mandatory for hybrids).
 $histStage = Invoke-Stage -Name 'test-history-edit-cache' -Run {
   $out = (& (Join-Path $here 'test-history-edit-cache.ps1') -KeepEngine *>&1 | Out-String)
   Write-Host $out
@@ -274,7 +307,7 @@ $histStage = Invoke-Stage -Name 'test-history-edit-cache' -Run {
   Write-Host 'RESULT: HISTORY_EDIT_CACHE_FAIL'; exit 1
 } -TimeoutMin 30
 
-# Stage 7: replay — tool-call validity via session replay (requires a recorded session).
+# Stage 11: replay — tool-call validity via session replay (requires a recorded session).
 $replaySession = Join-Path $CcoRoot 'results\replay-session.jsonl'
 $replayCfg = Join-Path $CcoRoot 'results\replay-config.json'
 if (Test-Path $replaySession -and (Test-Path $replayCfg)) {
@@ -290,4 +323,32 @@ if (Test-Path $replaySession -and (Test-Path $replayCfg)) {
   Write-Host '[SKIP] replay (no recorded session at results\replay-session.jsonl)'
 }
 
-Finish 0
+# ---- aggregate diagnostic results into the tune verdict ----
+# Docs (docs/10-tuning.md) require these pass criteria to be applied
+# mechanically: retrieval ≥5/6, multi-needle ≥2/3, wc -l ≥4/5, cache
+# expected value from first differing token — plus the other correctness
+# diagnostics below. SKIPPED stages (e.g. replay with no recorded session)
+# do not count as failures.
+$gatingStages = @('model_traits','check_thinking','cache_reuse','retrieval_probe',
+                  'cache_probe','test-count-wc','multi_needle_probe','test-heavy-read',
+                  'test-history-edit-cache')
+$diagFail = @()
+foreach ($s in $script:stages) {
+  if ($s.name -in $gatingStages -and $s.status -ne 'SKIPPED' -and $s.status -ne 'PASS') {
+    $diagFail += $s.name
+  }
+}
+if ($diagFail.Count -gt 0) {
+  Write-Host "Diagnostic gate FAILED: $($diagFail -join ', ')"
+  # A positive tune verdict does not override a failed quality diagnostic.
+  if ($script:result -in @('OK_TARGET_MET','OK_BELOW_TARGET','DRY_RUN_OK')) {
+    $script:result = 'DIAGNOSTIC_FAIL'
+  }
+} else {
+  Write-Host 'Diagnostic gate: all gating stages passed.'
+}
+
+# Reflect diagnostic outcome in the exit code.
+$exitCode = 0
+if ($script:result -eq 'DIAGNOSTIC_FAIL') { $exitCode = 1 }
+Finish $exitCode
